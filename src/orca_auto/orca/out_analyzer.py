@@ -5,7 +5,7 @@ import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from .completion_rules import CompletionMode
 from .frequencies import scan_frequency_sections
@@ -40,6 +40,7 @@ BooleanMarkerName = Literal[
 
 class OutMarkers(TypedDict):
     out_path: str
+    neb_refinement_line: NotRequired[int]
     terminated_normally: bool
     imaginary_frequency_count: int
     irc_marker_found: bool
@@ -163,11 +164,9 @@ def _scan_line_for_markers(
     ):
         markers["memory_error"] = True
     verdict = optimization_convergence_line(line)
-    if neb_candidate:
-        if upper.strip(" *\t\r\n") == "THE TS OPTIMIZATION HAS CONVERGED":
-            verdict = True
-        elif verdict is True:
-            verdict = None
+    if neb_candidate and upper.strip(" *\t\r\n") == "THE TS OPTIMIZATION HAS CONVERGED":
+        markers["neb_refinement_line"] = line_number
+        verdict = True
     if verdict is not None:
         markers["last_opt_converged"] = verdict
         markers["optimization_line"] = line_number
@@ -228,6 +227,14 @@ def _interpret_markers(
         if missing:
             return OutAnalysis(status=AnalyzerStatus.INCOMPLETE, reason=missing, markers=markers)
         if mode.neb_candidate and not frequency_seen:
+            last_energy = markers["energy_line"] or 0
+            refinement = markers.get("neb_refinement_line", 0)
+            if refinement <= last_energy or refinement != markers["optimization_line"]:
+                return OutAnalysis(
+                    status=AnalyzerStatus.INCOMPLETE,
+                    reason="optimization_evidence_missing",
+                    markers=markers,
+                )
             return OutAnalysis(
                 status=AnalyzerStatus.COMPLETED,
                 reason="neb_ts_candidate_converged",
