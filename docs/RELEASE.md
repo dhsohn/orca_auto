@@ -30,6 +30,10 @@ schemas; release needs no `machine-contracts` clone. Check metadata with
 If ORCA runtime behavior changes, record bounded real-engine acceptance as
 described in [VALIDATION](VALIDATION.md). Tests and package builds do not deploy.
 
+## Upgrading to 12.0
+
+Standalone NEB-TS with an explicit final TS optimization convergence banner may complete with reason `neb_ts_candidate_converged` when no frequency analysis was requested or printed. The handoff carries a candidate structure. A saddle claim still requires the appropriate frequency evidence. NEB-TS with Freq or IRC and plain OptTS retain their frequency requirements. Follow the idle-window upgrade and rollback procedure below. Historical observations and snapshots require no migration.
+
 ## Upgrading to 11.0
 
 Version 11.0 is a major release. Execution snapshots are now version 4

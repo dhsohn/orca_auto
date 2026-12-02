@@ -8,6 +8,10 @@ in [docs/RELEASE.md](docs/RELEASE.md).
 
 ## [Unreleased]
 
+## [12.0.0] - 2026-12-02
+
+- A standalone NEB-TS search can complete with reason `neb_ts_candidate_converged` when ORCA reports final TS refinement convergence, finite final energy and normal termination. Its stationary point remains `unverified` pending frequency analysis. Consumers that require a saddle must check the stationary-point field. Explicit Freq, OptTS and combined IRC jobs retain their frequency requirements.
+
 ## [11.0.1] - 2026-11-15
 
 Version 11.0.1 is a patch release. It corrects the Slack notification layout

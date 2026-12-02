@@ -388,3 +388,4 @@ When to write an ADR, its rules and its template are in [the ADR guide](adr/READ
 - [ADR 0020: Recovery orbital eligibility and submitted guess intent](adr/0020-recovery-orbital-eligibility-and-guess-intent.md)
 
 - [ADR 0021: Private engine-time MOInp copies](adr/0021-private-engine-moinp-copies.md)
+- [ADR 0022: NEB-TS candidate handoff](adr/0022-standalone-neb-candidate.md)
