@@ -41,6 +41,7 @@ BooleanMarkerName = Literal[
 class OutMarkers(TypedDict):
     out_path: str
     neb_refinement_line: NotRequired[int]
+    neb_frequency_line: NotRequired[int]
     terminated_normally: bool
     imaginary_frequency_count: int
     irc_marker_found: bool
@@ -163,6 +164,8 @@ def _scan_line_for_markers(
         needle in upper for needle in _MEMORY_ADVISORY_NEEDLES
     ):
         markers["memory_error"] = True
+    if neb_candidate and upper.strip() == "VIBRATIONAL FREQUENCIES":
+        markers["neb_frequency_line"] = line_number
     verdict = optimization_convergence_line(line)
     if neb_candidate and upper.strip(" *\t\r\n") == "THE TS OPTIMIZATION HAS CONVERGED":
         markers["neb_refinement_line"] = line_number
@@ -245,6 +248,12 @@ def _interpret_markers(
                 return OutAnalysis(
                     status=AnalyzerStatus.TS_NOT_FOUND, reason="ts_criteria_failed", markers=markers
                 )
+            if mode.neb_candidate and not markers.get("neb_refinement_line"):
+                return OutAnalysis(
+                    status=AnalyzerStatus.INCOMPLETE,
+                    reason="optimization_evidence_missing",
+                    markers=markers,
+                )
             return OutAnalysis(
                 status=AnalyzerStatus.COMPLETED, reason="ts_criteria_met", markers=markers
             )
@@ -305,10 +314,14 @@ def analyze_output(
         return OutAnalysis(
             status=AnalyzerStatus.INCOMPLETE, reason="output_read_error", markers=markers
         )
-    if sections.analysis is not None:
+    frequency_seen = sections.seen
+    if mode.neb_candidate and (refinement := markers.get("neb_refinement_line")) is not None:
+        # Intermediate Hessians precede final refinement and do not describe the candidate.
+        frequency_seen = markers.get("neb_frequency_line", 0) > refinement
+    if frequency_seen and sections.analysis is not None:
         markers["imaginary_frequency_count"] = sections.analysis.imaginary_count()
         markers["final_frequency_section"] = True
-    return _interpret_markers(markers, mode, frequency_seen=sections.seen)
+    return _interpret_markers(markers, mode, frequency_seen=frequency_seen)
 
 
 def apply_exit_code(analysis: OutAnalysis, return_code: int) -> OutAnalysis:

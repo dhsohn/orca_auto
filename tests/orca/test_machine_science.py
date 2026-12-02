@@ -137,6 +137,13 @@ def test_science_digest_binds_original_encoded_bytes(tmp_path: Path, encoding: s
         ("NEB-TS", "*** THE TS OPTIMIZATION HAS CONVERGED ***", "neb_ts_candidate_converged"),
         ("NEB-TS", "THE NEB OPTIMIZATION HAS CONVERGED", "optimization_evidence_missing"),
         ("NEB-TS", "| 4> THE TS OPTIMIZATION HAS CONVERGED", "optimization_evidence_missing"),
+        (
+            "NEB-TS",
+            "VIBRATIONAL FREQUENCIES\n  1  -100.0 cm**-1\n*** THE TS OPTIMIZATION HAS CONVERGED ***",
+            "neb_ts_candidate_converged",
+        ),
+        ("NEB-TS OptTS", "THE TS OPTIMIZATION HAS CONVERGED", "frequency_evidence_missing"),
+        ("NEB-TS Opt", "THE TS OPTIMIZATION HAS CONVERGED", "frequency_evidence_missing"),
         ("NEB-TS Freq", "THE TS OPTIMIZATION HAS CONVERGED", "frequency_evidence_missing"),
     ],
 )

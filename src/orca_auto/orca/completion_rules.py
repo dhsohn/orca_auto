@@ -79,7 +79,7 @@ def completion_mode(route: RouteFacts) -> CompletionMode:
     # Only differences in completion requirements need a mode. IRC/Freq
     # requirements are flags; detailed job labels remain in RouteFacts.
     kind = "ts" if route.is_ts else "opt" if route.is_opt else "sp"
-    candidate = route.is_neb_ts and not route.requests_frequency and not route.is_irc
+    candidate = route.standalone_neb_search and not route.requests_frequency and not route.is_irc
     return CompletionMode(
         kind=kind,
         require_irc=route.is_irc,
