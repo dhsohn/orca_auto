@@ -52,6 +52,7 @@ class CompletionMode:
     kind: str
     require_irc: bool
     require_frequency: bool = False
+    neb_candidate: bool = False
 
 
 class CompletionInputUnreadableError(RuntimeError):
@@ -78,8 +79,10 @@ def completion_mode(route: RouteFacts) -> CompletionMode:
     # Only differences in completion requirements need a mode. IRC/Freq
     # requirements are flags; detailed job labels remain in RouteFacts.
     kind = "ts" if route.is_ts else "opt" if route.is_opt else "sp"
+    candidate = route.standalone_neb_search and not route.requests_frequency and not route.is_irc
     return CompletionMode(
         kind=kind,
         require_irc=route.is_irc,
-        require_frequency=route.is_ts or route.requests_frequency,
+        require_frequency=(route.is_ts and not candidate) or route.requests_frequency,
+        neb_candidate=candidate,
     )

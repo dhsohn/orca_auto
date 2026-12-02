@@ -129,3 +129,29 @@ def test_science_digest_binds_original_encoded_bytes(tmp_path: Path, encoding: s
     assert science["energy_hartree"] == -1.1
     assert science["evidence_lines"]["energy"] == 2
     assert observation["handoff"]["status"] == "ready"
+
+
+@pytest.mark.parametrize(
+    ("route", "marker", "reason"),
+    [
+        ("NEB-TS", "*** THE TS OPTIMIZATION HAS CONVERGED ***", "neb_ts_candidate_converged"),
+        ("NEB-TS", "THE NEB OPTIMIZATION HAS CONVERGED", "optimization_evidence_missing"),
+        ("NEB-TS", "| 4> THE TS OPTIMIZATION HAS CONVERGED", "optimization_evidence_missing"),
+        (
+            "NEB-TS",
+            "VIBRATIONAL FREQUENCIES\n  1  -100.0 cm**-1\n*** THE TS OPTIMIZATION HAS CONVERGED ***",
+            "neb_ts_candidate_converged",
+        ),
+        ("NEB-TS OptTS", "THE TS OPTIMIZATION HAS CONVERGED", "frequency_evidence_missing"),
+        ("NEB-TS Opt", "THE TS OPTIMIZATION HAS CONVERGED", "frequency_evidence_missing"),
+        ("NEB-TS Freq", "THE TS OPTIMIZATION HAS CONVERGED", "frequency_evidence_missing"),
+    ],
+)
+def test_neb_candidate_handoff(tmp_path: Path, route: str, marker: str, reason: str) -> None:
+    out = f"FINAL SINGLE POINT ENERGY -194.860805171309\n*** OPTIMIZATION RUN DONE ***\n{marker}\n****ORCA TERMINATED NORMALLY****\n"
+    obs = build_test_observation(tmp_path, f"! HF {route}\n".encode(), out.encode())
+    science = obs["payload"]["data"]["results"]["science"]
+    assert science["reason"] == reason
+    assert science["stationary_point"] == "unverified"
+    assert science["imaginary_frequency_count"] is None
+    assert (obs["handoff"]["status"] == "ready") == (reason == "neb_ts_candidate_converged")

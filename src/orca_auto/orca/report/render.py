@@ -16,6 +16,7 @@ from ..parser import KCAL_PER_HARTREE
 from ..statuses import RunStatus
 
 REASON_NOTES = {
+    "neb_ts_candidate_converged": "NEB-TS refinement converged. Frequency verification is pending.",
     "ts_criteria_met": "TS criteria met: exactly one imaginary mode at the converged structure.",
     "ts_criteria_failed": (
         "The optimization converged, but the structure does not satisfy the TS criteria "

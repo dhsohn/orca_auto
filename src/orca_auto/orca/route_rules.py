@@ -141,6 +141,7 @@ class RouteFacts:
     has_constraints: bool
     is_non_stationary: bool  # a plain NEB / NEB-CI path or MD, no TS search
     requests_frequency: bool
+    standalone_neb_search: bool = False
     is_engrad: bool = False  # explicit energy-and-gradient request
 
 
@@ -174,6 +175,19 @@ def route_facts(inp_path: Path, *, lines: InputSource | None = None) -> RouteFac
         is_ts=is_ts,
         is_irc=bool(IRC_ROUTE_RE.search(routes)),
         is_neb_ts="NEB-TS" in ts_keywords,
+        standalone_neb_search=(
+            ts_keywords == {"NEB-TS"}
+            and not is_opt
+            and parsed.scan_coordinate_rows is None
+            and not any(
+                row and not row[0].quoted and row[0].value.lower() in {"$new_job", "$newjob"}
+                for row in parsed.tokens
+            )
+            and not any(block.name.startswith("compound") for block in parsed.blocks)
+            and not re.search(
+                r"\b(?:COMPOUND|MD|GOAT|SCANTS|ENGRAD|ENERGYGRAD|NUMGRAD)\b", routes, re.I
+            )
+        ),
         is_opt=is_opt,
         is_full_opt=is_full_optimization_route(routes) and not has_constraints,
         has_constraints=has_constraints

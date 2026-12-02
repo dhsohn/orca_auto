@@ -368,3 +368,4 @@ ADR을 언제 쓰는지, 작성 규칙과 템플릿은 [ADR 안내](adr/README.m
 - [ADR 0020: 복구 궤도 적격성과 제출된 초기 추정 의도](adr/0020-recovery-orbital-eligibility-and-guess-intent.md)
 
 - [ADR 0021: 엔진 실행 시점의 전용 MOInp 사본](adr/0021-private-engine-moinp-copies.md)
+- [ADR 0022: NEB-TS candidate handoff](adr/0022-standalone-neb-candidate.md)

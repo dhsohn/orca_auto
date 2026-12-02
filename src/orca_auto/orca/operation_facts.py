@@ -18,7 +18,7 @@ Every fact reads one :class:`~.input_blocks.ParsedInput` of the input version
 it is given, so the input is tokenized once per call.
 
 A requested frequency (``route.requests_frequency``) and frequency evidence
-that completion requires (a TS search always needs it) are deliberately
+that completion requires (a standalone NEB-TS can hand off a candidate without it) are deliberately
 separate: the first is a fact here, the second is completion policy.
 ``tests/contracts/test_rule_pins_operation.py`` pins each consumer's answer for
 the same inputs.

@@ -5,7 +5,7 @@ import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from .completion_rules import CompletionMode
 from .frequencies import scan_frequency_sections
@@ -40,6 +40,8 @@ BooleanMarkerName = Literal[
 
 class OutMarkers(TypedDict):
     out_path: str
+    neb_refinement_line: NotRequired[int]
+    neb_frequency_line: NotRequired[int]
     terminated_normally: bool
     imaginary_frequency_count: int
     irc_marker_found: bool
@@ -129,7 +131,9 @@ def _default_markers(out_path: Path) -> OutMarkers:
     }
 
 
-def _scan_line_for_markers(line: str, markers: OutMarkers, line_number: int) -> None:
+def _scan_line_for_markers(
+    line: str, markers: OutMarkers, line_number: int, *, neb_candidate: bool = False
+) -> None:
     if not is_execution_output_line(line):
         return
     upper = line.upper()
@@ -160,7 +164,12 @@ def _scan_line_for_markers(line: str, markers: OutMarkers, line_number: int) -> 
         needle in upper for needle in _MEMORY_ADVISORY_NEEDLES
     ):
         markers["memory_error"] = True
+    if neb_candidate and upper.strip() == "VIBRATIONAL FREQUENCIES":
+        markers["neb_frequency_line"] = line_number
     verdict = optimization_convergence_line(line)
+    if neb_candidate and upper.strip(" *\t\r\n") == "THE TS OPTIMIZATION HAS CONVERGED":
+        markers["neb_refinement_line"] = line_number
+        verdict = True
     if verdict is not None:
         markers["last_opt_converged"] = verdict
         markers["optimization_line"] = line_number
@@ -173,14 +182,16 @@ def _scan_line_for_markers(line: str, markers: OutMarkers, line_number: int) -> 
             markers[marker_name] = True
 
 
-def _marked_lines(lines: Iterable[str], markers: OutMarkers) -> Iterator[str]:
+def _marked_lines(lines: Iterable[str], markers: OutMarkers, mode: CompletionMode) -> Iterator[str]:
     """``lines`` passed through unchanged, each scanned for the diagnostic markers."""
     for line_number, line in enumerate(lines, start=1):
-        _scan_line_for_markers(line, markers, line_number)
+        _scan_line_for_markers(line, markers, line_number, neb_candidate=mode.neb_candidate)
         yield line
 
 
-def _interpret_markers(markers: OutMarkers, mode: CompletionMode) -> OutAnalysis:
+def _interpret_markers(
+    markers: OutMarkers, mode: CompletionMode, *, frequency_seen: bool
+) -> OutAnalysis:
     error_analysis = _marker_error_analysis(markers)
     if error_analysis is not None:
         return error_analysis
@@ -188,7 +199,11 @@ def _interpret_markers(markers: OutMarkers, mode: CompletionMode) -> OutAnalysis
     if (
         mode.kind == "ts"
         and markers["ts_failure_marker"]
-        and (not markers["terminated_normally"] or markers["generic_error_termination"])
+        and (
+            mode.neb_candidate
+            or not markers["terminated_normally"]
+            or markers["generic_error_termination"]
+        )
     ):
         return OutAnalysis(
             status=AnalyzerStatus.TS_NOT_FOUND, reason="ts_failure_marker", markers=markers
@@ -205,18 +220,39 @@ def _interpret_markers(markers: OutMarkers, mode: CompletionMode) -> OutAnalysis
             missing = "energy_evidence_missing"
         elif mode.kind in {"opt", "ts"} and markers["last_opt_converged"] is not True:
             missing = "optimization_evidence_missing"
-        elif (mode.require_frequency or mode.kind == "ts") and not markers[
-            "final_frequency_section"
-        ]:
+        elif (
+            mode.require_frequency
+            or (mode.kind == "ts" and (not mode.neb_candidate or frequency_seen))
+        ) and not markers["final_frequency_section"]:
             missing = "frequency_evidence_missing"
         elif mode.require_irc and not markers["irc_marker_found"]:
             missing = "irc_evidence_missing"
         if missing:
             return OutAnalysis(status=AnalyzerStatus.INCOMPLETE, reason=missing, markers=markers)
+        if mode.neb_candidate and not frequency_seen:
+            last_energy = markers["energy_line"] or 0
+            refinement = markers.get("neb_refinement_line", 0)
+            if refinement <= last_energy or refinement != markers["optimization_line"]:
+                return OutAnalysis(
+                    status=AnalyzerStatus.INCOMPLETE,
+                    reason="optimization_evidence_missing",
+                    markers=markers,
+                )
+            return OutAnalysis(
+                status=AnalyzerStatus.COMPLETED,
+                reason="neb_ts_candidate_converged",
+                markers=markers,
+            )
         if mode.kind == "ts":
             if markers["imaginary_frequency_count"] != 1:
                 return OutAnalysis(
                     status=AnalyzerStatus.TS_NOT_FOUND, reason="ts_criteria_failed", markers=markers
+                )
+            if mode.neb_candidate and not markers.get("neb_refinement_line"):
+                return OutAnalysis(
+                    status=AnalyzerStatus.INCOMPLETE,
+                    reason="optimization_evidence_missing",
+                    markers=markers,
                 )
             return OutAnalysis(
                 status=AnalyzerStatus.COMPLETED, reason="ts_criteria_met", markers=markers
@@ -272,16 +308,20 @@ def analyze_output(
             # The verdict needs the final section's frequencies only; the
             # mode matrix and geometry are report detail.
             sections = scan_frequency_sections(
-                _marked_lines(handle, markers), include_modes_and_geometry=False
+                _marked_lines(handle, markers, mode), include_modes_and_geometry=False
             )
     except OSError:
         return OutAnalysis(
             status=AnalyzerStatus.INCOMPLETE, reason="output_read_error", markers=markers
         )
-    if sections.analysis is not None:
+    frequency_seen = sections.seen
+    if mode.neb_candidate and (refinement := markers.get("neb_refinement_line")) is not None:
+        # Intermediate Hessians precede final refinement and do not describe the candidate.
+        frequency_seen = markers.get("neb_frequency_line", 0) > refinement
+    if frequency_seen and sections.analysis is not None:
         markers["imaginary_frequency_count"] = sections.analysis.imaginary_count()
         markers["final_frequency_section"] = True
-    return _interpret_markers(markers, mode)
+    return _interpret_markers(markers, mode, frequency_seen=frequency_seen)
 
 
 def apply_exit_code(analysis: OutAnalysis, return_code: int) -> OutAnalysis:
