@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/dhsohn/orca_auto/v12.0.1/docs/images/banner.svg" alt="ORCA_auto — Submit durably. Execute reliably. Recover explicitly." width="680">
+  <img src="https://raw.githubusercontent.com/dhsohn/orca_auto/v12.0.2/docs/images/banner.svg" alt="ORCA_auto — Submit durably. Execute reliably. Recover explicitly." width="680">
 </p>
 
 <p align="center">
@@ -25,7 +25,7 @@ ORCA_auto는 **ORCA 계산을 큐에 넣고, 터미널을 닫은 뒤에도 진�
 **Python 3.11 이상**, **Linux 또는 WSL2**, 별도로 설치한 **ORCA**가 필요합니다. 백그라운드 워커는 **systemd**로 관리합니다.
 
 ```bash
-python -m pip install orca_auto==12.0.1
+python -m pip install orca_auto==12.0.2
 ```
 
 [설치 안내](https://github.com/dhsohn/orca_auto/blob/main/docs/INSTALLATION.ko.md)에서 실행 환경을 준비한 뒤, [빠른 시작](https://github.com/dhsohn/orca_auto/blob/main/docs/QUICKSTART.ko.md)을 따라 설정 파일 생성 → 워커 등록 → 입력 디렉터리 제출 → 결과 확인 순서로 진행하세요.

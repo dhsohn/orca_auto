@@ -28,7 +28,7 @@ source ~/.local/share/orca_auto/venv/bin/activate
 
 # Install ORCA_auto
 pip install --upgrade pip
-pip install orca_auto==12.0.1
+pip install orca_auto==12.0.2
 
 # Verify installation
 orca_auto --version

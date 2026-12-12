@@ -8,6 +8,13 @@ in [docs/RELEASE.md](docs/RELEASE.md).
 
 ## [Unreleased]
 
+## [12.0.2] - 2026-12-13
+
+### Changed
+
+- Simplified how queue recovery selects the run that owns a reaction directory and decides which terminal entries to replay. Retry and notification behavior stays the same.
+- Added 39 regression cases covering calculation verdicts and recovery across multiple runs in a shared directory. The calculation cases check frequency ordering, imaginary mode counts and IRC evidence.
+
 ## [12.0.1] - 2026-12-12
 
 ### Fixed
