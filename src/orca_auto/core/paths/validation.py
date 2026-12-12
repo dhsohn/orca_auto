@@ -21,6 +21,12 @@ def is_rejected_windows_path(path_text: str) -> bool:
     )
 
 
+def has_edge_whitespace(path_text: str) -> bool:
+    """Whether a path component starts or ends with whitespace, so stripping could rename it."""
+
+    return any(part != part.strip() for part in path_text.split("/"))
+
+
 def validated_absolute_linux_path_text(path_text: str, *, field_name: str) -> str:
     """Reject Windows-style and non-absolute paths before resolution."""
 

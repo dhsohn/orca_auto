@@ -226,8 +226,8 @@ def prepare(item: TerminalReplayWorkItem) -> TerminalReplayWorkItem:
         return item
     run_id: str | None = None
     terminal_status: str | None = item.observed_status
-    reaction_text = str(item.reaction_dir or "").strip()
-    if not reaction_text:
+    reaction_text = str(item.reaction_dir or "")
+    if not reaction_text.strip():
         raise RuntimeError("terminal replay has no reaction directory")
     reaction_dir = Path(reaction_text).expanduser().resolve()
     if item.observed_status == STATUS_COMPLETED:

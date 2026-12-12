@@ -132,7 +132,7 @@ def _default_markers(out_path: Path) -> OutMarkers:
 
 
 def _scan_line_for_markers(
-    line: str, markers: OutMarkers, line_number: int, *, neb_candidate: bool = False
+    line: str, markers: OutMarkers, line_number: int, *, neb_refinement_is_final: bool | None
 ) -> None:
     if not is_execution_output_line(line):
         return
@@ -143,6 +143,11 @@ def _scan_line_for_markers(
         markers["scf_error"] = not scf
         markers["scf_line"] = line_number
     if upper.lstrip().startswith("FINAL SINGLE POINT ENERGY"):
+        # A NEB refinement proves convergence only for its preceding geometry.
+        refinement = markers.pop("neb_refinement_line", None)
+        if refinement is not None and refinement == markers["optimization_line"]:
+            markers["last_opt_converged"] = None
+            markers["optimization_line"] = None
         markers["energy_hartree"] = None
         markers["energy_line"] = line_number
         match = FINAL_SINGLE_POINT_ENERGY_RE.fullmatch(line.rstrip("\r\n"))
@@ -164,12 +169,14 @@ def _scan_line_for_markers(
         needle in upper for needle in _MEMORY_ADVISORY_NEEDLES
     ):
         markers["memory_error"] = True
-    if neb_candidate and upper.strip() == "VIBRATIONAL FREQUENCIES":
-        markers["neb_frequency_line"] = line_number
     verdict = optimization_convergence_line(line)
-    if neb_candidate and upper.strip(" *\t\r\n") == "THE TS OPTIMIZATION HAS CONVERGED":
-        markers["neb_refinement_line"] = line_number
-        verdict = True
+    if neb_refinement_is_final is not None:
+        if upper.strip() == "VIBRATIONAL FREQUENCIES":
+            markers["neb_frequency_line"] = line_number
+        elif upper.strip(" *\t\r\n") == "THE TS OPTIMIZATION HAS CONVERGED":
+            markers["neb_refinement_line"] = line_number
+            if neb_refinement_is_final:
+                verdict = True
     if verdict is not None:
         markers["last_opt_converged"] = verdict
         markers["optimization_line"] = line_number
@@ -184,8 +191,11 @@ def _scan_line_for_markers(
 
 def _marked_lines(lines: Iterable[str], markers: OutMarkers, mode: CompletionMode) -> Iterator[str]:
     """``lines`` passed through unchanged, each scanned for the diagnostic markers."""
+    neb_refinement_is_final = True if mode.neb_candidate else mode.neb_refinement_is_final
     for line_number, line in enumerate(lines, start=1):
-        _scan_line_for_markers(line, markers, line_number, neb_candidate=mode.neb_candidate)
+        _scan_line_for_markers(
+            line, markers, line_number, neb_refinement_is_final=neb_refinement_is_final
+        )
         yield line
 
 
@@ -230,9 +240,8 @@ def _interpret_markers(
         if missing:
             return OutAnalysis(status=AnalyzerStatus.INCOMPLETE, reason=missing, markers=markers)
         if mode.neb_candidate and not frequency_seen:
-            last_energy = markers["energy_line"] or 0
-            refinement = markers.get("neb_refinement_line", 0)
-            if refinement <= last_energy or refinement != markers["optimization_line"]:
+            refinement = markers.get("neb_refinement_line")
+            if refinement is None or refinement != markers["optimization_line"]:
                 return OutAnalysis(
                     status=AnalyzerStatus.INCOMPLETE,
                     reason="optimization_evidence_missing",
@@ -315,9 +324,10 @@ def analyze_output(
             status=AnalyzerStatus.INCOMPLETE, reason="output_read_error", markers=markers
         )
     frequency_seen = sections.seen
-    if mode.neb_candidate and (refinement := markers.get("neb_refinement_line")) is not None:
-        # Intermediate Hessians precede final refinement and do not describe the candidate.
-        frequency_seen = markers.get("neb_frequency_line", 0) > refinement
+    if (refinement := markers.get("neb_refinement_line")) is not None:
+        # An intermediate Hessian cannot characterize the final refined geometry.
+        final_optimization = max(refinement, markers["optimization_line"] or 0)
+        frequency_seen = markers.get("neb_frequency_line", 0) > final_optimization
     if frequency_seen and sections.analysis is not None:
         markers["imaginary_frequency_count"] = sections.analysis.imaginary_count()
         markers["final_frequency_section"] = True

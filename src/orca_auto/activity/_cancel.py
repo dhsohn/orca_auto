@@ -6,9 +6,9 @@ from pathlib import Path
 from typing import Any
 
 from orca_auto.activity.model import ActivityRecord, path_aliases, sort_key
+from orca_auto.core.paths.validation import has_edge_whitespace
 from orca_auto.core.queue.types import QueueEntry, QueueStatus, effective_queue_status
 from orca_auto.core.statuses import ACTIVE_STATUSES, STATUS_FAILED, is_queue_active_status
-from orca_auto.core.utils import normalize_text
 from orca_auto.orca.queue import adapter as queue_adapter
 from orca_auto.orca.queue import entries as queue_entries
 
@@ -25,7 +25,7 @@ def _resolved_target(target: str) -> str:
 
 
 def _row_directory(record: ActivityRecord) -> tuple[str, ...]:
-    return path_aliases(normalize_text(record.metadata.get("reaction_dir")))[:1]
+    return path_aliases(record.metadata.get("reaction_dir", ""))[:1]
 
 
 def target_rows(rows: list[CatalogRow], target: str) -> tuple[list[CatalogRow], str]:
@@ -94,9 +94,13 @@ def _committed_cancel(runs_root: Path, matched: QueueEntry) -> QueueEntry | None
 
 def cancel_activity(*, target: str, runs_root: Path) -> tuple[dict[str, Any], str]:
     """The ``queue cancel`` payload and, when nothing was cancelled, the error message."""
-    target = normalize_text(target)
-    if not target:
+    if not target.strip():
         return _payload(STATUS_FAILED, "target_not_found"), "Cancel target is empty."
+    if has_edge_whitespace(target):
+        return (
+            _payload(STATUS_FAILED, "target_not_found"),
+            f"Cancel target has leading or trailing whitespace: {target!r}",
+        )
     rows, directory = target_rows(_orca.catalog(runs_root), target)
     if not rows:
         return _payload(STATUS_FAILED, "target_not_found"), f"Activity target not found: {target}"

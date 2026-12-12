@@ -53,6 +53,21 @@ def test_release_metadata_matches_current_source() -> None:
 
 
 @pytest.mark.parametrize(
+    "doc", ["README.md", "README.ko.md", "docs/INSTALLATION.md", "docs/INSTALLATION.ko.md"]
+)
+def test_public_install_snippets_pin_pyproject_version(doc: str) -> None:
+    version = _pyproject_version()
+    if ".dev" in version:
+        pytest.skip("Installation examples target published releases")
+    text = (_REPO_ROOT / doc).read_text(encoding="utf-8")
+    pins = re.findall(r"pip install orca_auto==(\S+)", text)
+    assert pins and set(pins) == {version}
+    if doc.startswith("README"):
+        banners = re.findall(r"/dhsohn/orca_auto/v([^/]+)/docs/images/banner\.svg", text)
+        assert banners == [version]
+
+
+@pytest.mark.parametrize(
     ("version", "heading", "date", "accepted"),
     [
         ("5.0.0.dev0", "Unreleased", "", True),

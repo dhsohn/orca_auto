@@ -146,8 +146,18 @@ def queue_entry_run_id(entry: QueueEntry) -> str | None:
     return normalize_optional_text(entry.metadata.get("run_id"))
 
 
+def metadata_reaction_dir(metadata: Mapping[str, Any]) -> str:
+    """Keep absolute Linux paths literal, including a space in the final name."""
+    raw = metadata.get("reaction_dir")
+    if not isinstance(raw, str):
+        return ""
+    # Whitespace before the root slash is padding on a stored field.
+    # Once the slash is first, trailing whitespace belongs to the path.
+    return raw if raw.startswith("/") else raw.strip()
+
+
 def queue_entry_reaction_dir(entry: QueueEntry) -> str:
-    return normalize_text(entry.metadata.get("reaction_dir"))
+    return metadata_reaction_dir(entry.metadata)
 
 
 def queue_entry_force(entry: QueueEntry) -> bool:

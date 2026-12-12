@@ -1093,3 +1093,38 @@ def test_run_dir_explicit_input_refuses_invalid_selection_without_queue_publicat
     assert "Traceback" not in captured.err
     assert queue_adapter.list_queue(runs_root) == []
     assert [path.name for path in job.iterdir() if path.is_dir()] == ["nested"]
+
+
+def test_run_dir_rejects_edge_whitespace_and_keeps_interior_spaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runs_root, job, config = _run_dir_fixture(tmp_path)
+    spaced = runs_root / "my job"
+    spaced.mkdir()
+    (spaced / "job.inp").write_text((job / "job.inp").read_text(encoding="utf-8"), encoding="utf-8")
+
+    # A symlink and "." name a directory whose real name ends in a space.
+    edge = runs_root / "job "
+    edge.mkdir()
+    (edge / "job.inp").write_bytes((job / "job.inp").read_bytes())
+    alias = runs_root / "alias"
+    alias.symlink_to(edge, target_is_directory=True)
+    monkeypatch.chdir(edge)
+
+    for target in (f"{job} ", f"{job} /", f" {job}", str(alias), "."):
+        assert main(["run-dir", target, "--config", str(config), "--json"]) == 1
+        captured = capsys.readouterr()
+        payload = json.loads(captured.out)
+        assert payload["ok"] is False
+        assert "leading or trailing whitespace" in payload["error"]
+        assert "Traceback" not in captured.err
+    assert queue_adapter.list_queue(runs_root) == []
+
+    assert main(["run-dir", str(spaced), "--config", str(config), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert main(["run-dir", f"{job}/", "--config", str(config), "--json"]) == 0
+    reaction_dirs = {
+        entry.metadata["reaction_dir"] for entry in queue_adapter.list_queue(runs_root)
+    }
+    assert reaction_dirs == {str(spaced.resolve()), str(job.resolve())}

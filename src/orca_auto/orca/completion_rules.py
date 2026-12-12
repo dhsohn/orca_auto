@@ -53,6 +53,9 @@ class CompletionMode:
     require_irc: bool
     require_frequency: bool = False
     neb_candidate: bool = False
+    # None outside NEB-TS. Every NEB-TS refinement supersedes earlier Hessians.
+    # Only a sole NEB-TS optimizer can supply the convergence verdict from it.
+    neb_refinement_is_final: bool | None = None
 
 
 class CompletionInputUnreadableError(RuntimeError):
@@ -85,4 +88,5 @@ def completion_mode(route: RouteFacts) -> CompletionMode:
         require_irc=route.is_irc,
         require_frequency=(route.is_ts and not candidate) or route.requests_frequency,
         neb_candidate=candidate,
+        neb_refinement_is_final=route.standalone_neb_search if route.is_neb_ts else None,
     )

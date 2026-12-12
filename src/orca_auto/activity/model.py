@@ -143,13 +143,19 @@ def unique_texts(values: list[str]) -> tuple[str, ...]:
 
 
 def path_aliases(path_text: str, *, root: Path | None = None) -> tuple[str, ...]:
-    text = normalize_text(path_text)
-    if not text:
+    """Absolute, relative, and basename aliases of one directory.
+
+    Names stay literal: stripping ``/water `` would alias it onto ``/water``.
+    A path that cannot be resolved (a symlink loop is a ``RuntimeError`` before
+    Python 3.13) stands for itself, so one stale row does not hide the others.
+    """
+
+    if not path_text:
         return ()
     try:
-        path = Path(text).expanduser().resolve()
-    except OSError:
-        return (text,)
+        path = Path(path_text).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return (path_text,)
 
     aliases = [str(path), path.name]
     if root is not None:
@@ -159,7 +165,7 @@ def path_aliases(path_text: str, *, root: Path | None = None) -> tuple[str, ...]
             relative = None
         if relative is not None:
             aliases.extend([str(relative), relative.as_posix()])
-    return unique_texts(aliases)
+    return tuple(dict.fromkeys(alias for alias in aliases if alias))
 
 
 def timestamp_metadata(

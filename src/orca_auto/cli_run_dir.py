@@ -7,7 +7,7 @@ from typing import Any
 
 from orca_auto.cli_handlers import CommandConfigError, _configure_orca_logging, command_config_path
 from orca_auto.core.config.files import YAML_CONFIG_LOAD_EXCEPTIONS
-from orca_auto.core.utils import normalize_text
+from orca_auto.core.paths.validation import has_edge_whitespace
 from orca_auto.orca.config import load_config
 from orca_auto.orca.run_dir_guard import (
     PinnedPublication,
@@ -24,12 +24,22 @@ def _require_orca_input(target: Path) -> None:
         raise ValueError("Could not infer run-dir target type: expected an ORCA *.inp file.")
 
 
+def _require_plain_target(target: str) -> None:
+    if not target.strip():
+        raise ValueError("run-dir requires a target directory path")
+    if has_edge_whitespace(target):
+        raise ValueError(f"run-dir target has leading or trailing whitespace: {target!r}")
+
+
 def cmd_run_dir(args: Any) -> int:
     json_output = bool(getattr(args, "json", False))
+    raw_target = str(getattr(args, "path", None) or "")
     try:
-        raw_target = normalize_text(getattr(args, "path", None))
-        if not raw_target:
-            raise ValueError("run-dir requires a target directory path")
+        _require_plain_target(raw_target)
+    except ValueError as exc:
+        emit_error(exc, json_output=json_output)
+        return 1
+    try:
         # Keep the caller-visible directory entry as a lexical absolute path.
         # Resolving it would erase the namespace identity that must remain bound
         # to the fd-backed inode for the whole synchronous publication.
@@ -49,6 +59,9 @@ def cmd_run_dir(args: Any) -> int:
         # same fd-backed inode. Namespace replacement cannot swap in a reserved target.
         with _pinned_run_dir_target(raw_target) as pinned_target:
             try:
+                # A symlink or "." can still lead to a spaced name, and the
+                # queue would strip that name onto another directory.
+                _require_plain_target(str(pinned_target.resolve()))
                 if runs_root:
                     validate_production_run_dir_target(raw_target, runs_root)
                     validate_production_run_dir_target(pinned_target, runs_root)

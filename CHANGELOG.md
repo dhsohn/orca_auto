@@ -8,6 +8,17 @@ in [docs/RELEASE.md](docs/RELEASE.md).
 
 ## [Unreleased]
 
+## [12.0.1] - 2026-12-12
+
+### Fixed
+
+- NEB-TS jobs that request frequencies now recognize the final TS convergence banner and disregard frequency sections that precede final refinement. Standalone candidates still require frequency evidence for a saddle assignment.
+- `run-dir` and `queue cancel` reject leading or trailing whitespace in path components to avoid selecting a different directory. Interior spaces remain valid. Queue recovery, cleanup and terminal replay preserve recorded absolute directory names.
+- A stale symbolic link loop in a queue row no longer blocks cancellation of unrelated jobs by ID.
+- The English and Korean installation examples and banner links now match the published package version.
+
+No state migration is required. Existing results are unchanged. For prior NEB-TS jobs with requested frequencies, check that the frequency section used to assign a saddle follows the final TS refinement.
+
 ## [12.0.0] - 2026-12-02
 
 - A standalone NEB-TS search can complete with reason `neb_ts_candidate_converged` when ORCA reports final TS refinement convergence, finite final energy and normal termination. Its stationary point remains `unverified` pending frequency analysis. Consumers that require a saddle must check the stationary-point field. Explicit Freq, OptTS and combined IRC jobs retain their frequency requirements.

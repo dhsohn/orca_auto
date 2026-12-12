@@ -679,3 +679,31 @@ def test_clear_terminal_records_keeps_a_state_that_is_not_terminal(
 
     assert run_cleanup.clear_terminal_records(allowed_root) == (0, 0, 0)
     assert state_path(reaction_dir).exists()
+
+
+@pytest.mark.parametrize("active", ["water", "water "], ids=["plain-active", "spaced-active"])
+def test_clear_protects_only_the_active_one_of_spaced_and_plain_siblings(
+    queue_root: Path,
+    active: str,
+) -> None:
+    from orca_auto.core.queue.types import QueueStatus
+    from tests.conftest import enqueue_entry, make_queue_entry
+
+    siblings = {"water": "q-plain", "water ": "q-spaced"}
+    for name, queue_id in siblings.items():
+        _write_state(queue_root / name, run_id=f"run-{queue_id}", status="completed")
+        enqueue_entry(
+            queue_root,
+            make_queue_entry(
+                queue_id=queue_id,
+                reaction_dir=queue_root / name,
+                status=QueueStatus.RUNNING if name == active else QueueStatus.COMPLETED,
+            ),
+        )
+
+    assert run_cleanup.clear_terminal_records(queue_root) == (1, 1, 0)
+
+    assert [entry.queue_id for entry in queue_adapter.list_queue(queue_root)] == [siblings[active]]
+    assert {name: state_path(queue_root / name).exists() for name in siblings} == {
+        name: name == active for name in siblings
+    }

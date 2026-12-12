@@ -33,7 +33,7 @@ def observed_queue_status(entry: Any, snapshot: RunSnapshot | None) -> str:
     # An active run status implies a live process; only the run lock proves one.
     if snapshot_status and snapshot_status not in ACTIVE_RUN_STATUS_VALUES:
         return snapshot_status
-    reaction_dir = normalize_text(queue_entry_reaction_dir(entry))
+    reaction_dir = queue_entry_reaction_dir(entry)
     if reaction_dir and not run_lock_is_held(Path(reaction_dir), logger=_LOGGER):
         return STATUS_PENDING
     return snapshot_status or status
