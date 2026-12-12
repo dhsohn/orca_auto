@@ -1,11 +1,9 @@
 """The ORCA restart replay pipeline: which terminal generations to settle, and their owners.
 
-``reconcile_terminal_replays`` is the last step of the worker's recovery pass.
-It collects durable replay markers, drops superseded items, selects one owner
-generation per reaction directory, and settles each observed terminal row
-through ``settlement.settle``, the same steps the worker's live completion
-and cancellation use. Every function takes its state explicitly (``cfg``,
-``replay_state``); the worker that owns that state lives in ``queue/worker.py``.
+``reconcile_terminal_replays`` collects durable replay markers, drops superseded
+items, selects one owner generation per reaction directory, and settles each
+observed terminal row through ``settlement.settle``. Callers pass ``cfg`` and
+``replay_state`` explicitly; the worker that owns that state is ``queue/worker.py``.
 """
 
 from __future__ import annotations
@@ -39,14 +37,74 @@ class ReactionGenerationRow:
     status: str
     transitioned_from_active: bool = False
     pending_replay: bool = False
-    # Absent from the previous poll.  No row is enqueued for a reaction dir
-    # while another is active or has an unfinished replay marker there, so it
-    # was enqueued after every generation of its dir that poll saw had closed.
+    # Enqueued after every generation the previous poll saw had already closed.
     new_since_previous_poll: bool = False
 
     @property
     def active(self) -> bool:
         return self.status in ACTIVE_STATUSES
+
+
+def _choose_owner(
+    candidates: list[ReactionGenerationRow],
+    *,
+    previous_owner: str | None,
+) -> str | None:
+    """One agreeing owner, the previous owner if it is still a candidate, else the lowest id.
+
+    A single candidate is that owner. Several candidates keep ``previous_owner``
+    when it is one of them, otherwise the lowest owner id when they share one
+    non-empty task id. Mixed or blank task ids are ambiguous.
+    """
+    if len(candidates) == 1:
+        return candidates[0].owner
+    if previous_owner is not None and any(row.owner == previous_owner for row in candidates):
+        return previous_owner
+    task_ids = {row.task_id for row in candidates}
+    if len(task_ids) == 1 and "" not in task_ids:
+        return min(row.owner for row in candidates)
+    return None
+
+
+def _owner_for_observed_transition(
+    rows: list[ReactionGenerationRow],
+    transition_rows: list[ReactionGenerationRow],
+    *,
+    previous_owner: str | None,
+    artifacts: StateGenerationFingerprint,
+) -> str | None:
+    """An observed transition outranks a stale state left by the preceding generation.
+
+    When the state names a job, a transition of that job wins. Otherwise a
+    generation enqueued since the previous poll owns the artifacts. With no
+    job id, the transition rows themselves decide.
+    """
+    job_id = artifacts.job_id
+    if job_id:
+        matching = [row for row in transition_rows if row.task_id == job_id]
+        if matching:
+            return _choose_owner(matching, previous_owner=previous_owner)
+        newer = [row for row in rows if row.task_id == job_id and row.new_since_previous_poll]
+        if newer:
+            return _choose_owner(newer, previous_owner=previous_owner)
+    return _choose_owner(transition_rows, previous_owner=previous_owner)
+
+
+def _owner_without_job_id(
+    rows: list[ReactionGenerationRow],
+    *,
+    previous_owner: str | None,
+) -> str | None:
+    """Pending replay, else the only row, else rows that share one non-empty task id."""
+    pending_rows = [row for row in rows if row.pending_replay]
+    if pending_rows:
+        selected = _choose_owner(pending_rows, previous_owner=previous_owner)
+        if selected is not None:
+            return selected
+    task_ids = {row.task_id for row in rows}
+    if len(rows) == 1 or (len(task_ids) == 1 and "" not in task_ids):
+        return _choose_owner(rows, previous_owner=previous_owner)
+    return None
 
 
 def _select_generation_owner(
@@ -56,25 +114,12 @@ def _select_generation_owner(
     previous_owner_was_active: bool,
     artifacts: StateGenerationFingerprint,
 ) -> str | None:
-    def choose(candidates: list[ReactionGenerationRow]) -> str | None:
-        if len(candidates) == 1:
-            return candidates[0].owner
-        if previous_owner is not None and any(row.owner == previous_owner for row in candidates):
-            return previous_owner
-        task_ids = {row.task_id for row in candidates}
-        if len(task_ids) == 1 and "" not in task_ids:
-            return min(row.owner for row in candidates)
-        return None
-
-    # Any live generation fences every terminal replay for this reaction dir.
-    # Multiple live entries are ambiguous: timestamps and queue ordering cannot
-    # prove which child owns the shared artifacts.
+    # A live generation fences the directory. Several live rows are ambiguous:
+    # timestamps, the previous owner, and a shared task id do not break that tie.
     active_rows = [row for row in rows if row.active]
     if active_rows:
-        return choose(active_rows) if len(active_rows) == 1 else None
+        return active_rows[0].owner if len(active_rows) == 1 else None
 
-    # A transition observed in this poll (or for the prior selected owner) is
-    # stronger evidence than a stale state left by the preceding generation.
     transition_rows = [
         row
         for row in rows
@@ -82,44 +127,36 @@ def _select_generation_owner(
         or (row.owner == previous_owner and previous_owner_was_active)
     ]
     if transition_rows:
-        if artifacts.job_id:
-            matching_transition = [
-                row for row in transition_rows if row.task_id == artifacts.job_id
-            ]
-            selected = choose(matching_transition)
-            if selected is not None:
-                return selected
-            # State of a generation enqueued since the previous poll is not
-            # stale evidence; it owns the artifacts.
-            newer_rows = [
-                row
-                for row in rows
-                if row.new_since_previous_poll and row.task_id == artifacts.job_id
-            ]
-            if newer_rows:
-                return choose(newer_rows)
-        return choose(transition_rows)
+        return _owner_for_observed_transition(
+            rows,
+            transition_rows,
+            previous_owner=previous_owner,
+            artifacts=artifacts,
+        )
 
     if not artifacts.readable:
         return None
-
-    # State is authoritative.  A mismatching explicit identity means the visible
-    # terminal entries do not own the current reaction-dir generation.
+    # State is authoritative. A mismatching job id means these rows do not own it.
     if artifacts.job_id:
-        return choose([row for row in rows if row.task_id == artifacts.job_id])
+        return _choose_owner(
+            [row for row in rows if row.task_id == artifacts.job_id],
+            previous_owner=previous_owner,
+        )
+    return _owner_without_job_id(rows, previous_owner=previous_owner)
 
-    pending_rows = [row for row in rows if row.pending_replay]
-    if pending_rows:
-        selected = choose(pending_rows)
-        if selected is not None:
-            return selected
 
-    if len(rows) == 1:
-        return rows[0].owner
+def _same_terminal_generation(
+    existing: TerminalReplayWorkItem,
+    new_item: TerminalReplayWorkItem,
+) -> bool:
+    return existing.task_id == new_item.task_id and existing.reaction_key == new_item.reaction_key
 
-    if len({row.task_id for row in rows}) == 1 and rows[0].task_id:
-        return choose(rows)
-    return None
+
+def _terminal_marker_blocks_replay(entry: QueueEntry) -> bool:
+    """Fence-only and invalid markers own no run generation and are not replayed."""
+    return terminal_replay_is_fence_only(entry) or (
+        terminal_replay_marker_kind(entry) is TerminalReplayMarkerKind.INVALID_OR_UNSUPPORTED
+    )
 
 
 def _collect_durable_terminal_replays(
@@ -157,11 +194,7 @@ def _collect_durable_terminal_replays(
             reaction_key=reaction_key,
         )
         existing_item = pending_replays.get(queue_id)
-        if not (
-            existing_item is not None
-            and existing_item.task_id == durable_item.task_id
-            and existing_item.reaction_key == durable_item.reaction_key
-        ):
+        if existing_item is None or not _same_terminal_generation(existing_item, durable_item):
             pending_replays[queue_id] = durable_item
     return blocked_marker_keys
 
@@ -173,10 +206,8 @@ def _drop_superseded_terminal_replays(
     for key, item in list(pending_replays.items()):
         if not settlement.is_superseded(item):
             continue
-        # Revalidate prepared snapshots before owner selection even while the
-        # terminal queue row still exists.  Otherwise a newer state identity
-        # can make selection return ``None`` and strand the old snapshot in
-        # the pending map forever.
+        # Revalidate before owner selection, or a newer identity makes selection
+        # return None and strands the prepared snapshot in the pending map.
         try:
             settlement.clear_marker(item)
         except Exception:
@@ -207,15 +238,8 @@ def _select_replay_generation_owners(
         before_status = before_statuses.get(owner, "")
         pending_item = pending_replays.get(owner)
         current_generation_keys.add(owner)
-        marker_kind = terminal_replay_marker_kind(entry)
-        if entry.status.value in TERMINAL_STATUSES and (
-            terminal_replay_is_fence_only(entry)
-            or marker_kind is TerminalReplayMarkerKind.INVALID_OR_UNSUPPORTED
-        ):
-            # Administrative fences own no run artifact generation.  An
-            # invalid/unsupported marker is likewise excluded so neither an
-            # observed edge nor a stale in-memory snapshot can bypass its
-            # repair-blocked boundary.
+        if entry.status.value in TERMINAL_STATUSES and _terminal_marker_blocks_replay(entry):
+            # Fences and invalid markers own no generation and cannot be bypassed.
             pending_replays.pop(owner, None)
             continue
         generation_rows.setdefault(reaction_key, []).append(
@@ -223,12 +247,8 @@ def _select_replay_generation_owners(
                 owner=owner,
                 task_id=entry.task_id,
                 status=entry.status.value,
-                # If state preparation failed after this generation was selected,
-                # keep the observed active -> terminal edge with its immutable
-                # snapshot.  The next poll otherwise sees a terminal -> terminal
-                # row and can incorrectly hand ownership back to stale artifacts.
-                # Once preparation succeeds, state identity becomes authoritative
-                # and a mismatch correctly supersedes this pending replay.
+                # An unprepared snapshot keeps its active -> terminal edge. Once
+                # preparation succeeds, state identity supersedes a mismatch.
                 transitioned_from_active=(
                     before_status in ACTIVE_STATUSES
                     or (pending_item is not None and not pending_item.state_prepared)
@@ -271,8 +291,7 @@ def _select_replay_generation_owners(
         selected_row = next(row for row in rows if row.owner == selected_owner)
         latest_owner_active[reaction_key] = selected_row.active
         if selected_row.new_since_previous_poll:
-            # Every generation the previous poll saw closed before this owner
-            # was enqueued, so none of them can own the artifacts again.
+            # Generations already closed before this owner was enqueued cannot own the artifacts.
             superseded_generation_keys.update(
                 row.owner for row in rows if not row.new_since_previous_poll
             )
@@ -302,33 +321,22 @@ def _replay_current_terminal_entries(
         queue_id = entry.queue_id
         status = entry.status.value
         after_statuses[queue_id] = status
-        if status not in TERMINAL_STATUSES:
-            pending_replays.pop(queue_id, None)
-            continue
-        marker_kind = terminal_replay_marker_kind(entry)
         if (
-            terminal_replay_is_fence_only(entry)
-            or marker_kind is TerminalReplayMarkerKind.INVALID_OR_UNSUPPORTED
+            status not in TERMINAL_STATUSES
+            or _terminal_marker_blocks_replay(entry)
+            or queue_id in superseded_replay_keys
         ):
+            # Not retried. A superseded row's newer generation identity is definitive.
             pending_replays.pop(queue_id, None)
             continue
-        if queue_id in superseded_replay_keys:
-            # The newer generation identity is definitive: the row is not retried.
-            pending_replays.pop(queue_id, None)
-            continue
-        # Replay requires positive evidence: either a durable replay marker (or
-        # an in-memory retry snapshot), an active row terminalized during this
-        # reconciliation, an active status observed by the prior poll, or a
-        # transition the prior poll observed but could not replay.  A terminal
-        # row first seen after startup is closed history, not proof of a
-        # transition; replaying it can rewrite its state/run identity and resend
-        # an old notification.
-        observed_active_transition = (
-            before_statuses.get(queue_id) in ACTIVE_STATUSES
-            or previous_statuses.get(queue_id) in ACTIVE_STATUSES
-            or queue_id in previous_retry_keys
-        )
-        if queue_id not in pending_replays and not observed_active_transition:
+        # A terminal row first seen at startup is closed history. Require a
+        # snapshot, a prior retry, or an observed transition before replaying.
+        if (
+            queue_id not in pending_replays
+            and queue_id not in previous_retry_keys
+            and before_statuses.get(queue_id) not in ACTIVE_STATUSES
+            and previous_statuses.get(queue_id) not in ACTIVE_STATUSES
+        ):
             continue
         reaction_dir = queue_entry_reaction_dir(entry)
         if not reaction_dir:
@@ -336,9 +344,15 @@ def _replay_current_terminal_entries(
         reaction_key = settlement.reaction_dir_key(entry) or ""
         selected_owner = latest_generation_by_reaction.get(reaction_key)
         if selected_owner != queue_id:
-            if queue_id in previous_retry_keys:
-                # Skipped on the previous pass too: the row stays fenced and the
-                # retry is silent, so say so once until it settles or drops.
+            if queue_id not in previous_retry_keys:
+                logger.debug(
+                    "Skipping terminal replay for superseded or ambiguous ORCA generation: "
+                    "queue_id=%s reaction_dir=%s",
+                    queue_id,
+                    reaction_dir,
+                )
+            else:
+                # Skipped on the previous pass too: warn once, then stay quiet.
                 stalled_keys.add(queue_id)
                 if queue_id not in previously_stalled_keys:
                     logger.warning(
@@ -350,15 +364,7 @@ def _replay_current_terminal_entries(
                         reaction_dir,
                         selected_owner or "<ambiguous>",
                     )
-            else:
-                logger.debug(
-                    "Skipping terminal replay for superseded or ambiguous ORCA generation: "
-                    "queue_id=%s reaction_dir=%s",
-                    queue_id,
-                    reaction_dir,
-                )
-            # Ambiguity is retryable: state/report identity may become durable on
-            # the next poll without another queue status transition.
+            # Ambiguity is retryable: identity may become durable without a new transition.
             retry_keys.add(queue_id)
             if reaction_key in latest_generation_by_reaction:
                 pending_replays.pop(queue_id, None)
@@ -377,9 +383,7 @@ def _replay_current_terminal_entries(
             continue
         item = (
             existing_item
-            if existing_item is not None
-            and existing_item.reaction_key == new_item.reaction_key
-            and existing_item.task_id == new_item.task_id
+            if existing_item is not None and _same_terminal_generation(existing_item, new_item)
             else new_item
         )
         pending_replays[queue_id] = item
@@ -395,8 +399,7 @@ def _replay_current_terminal_entries(
                 "Failed to replay terminal side effects for reconciled ORCA job %s",
                 queue_id,
             )
-            # Keep this transition pending so the next periodic reconcile
-            # retries the idempotent terminal side effects.
+            # Keep this transition pending so the next reconcile retries it.
             retry_keys.add(queue_id)
         else:
             pending_replays.pop(queue_id, None)
@@ -410,10 +413,8 @@ def _retry_terminal_replays_without_queue_entries(
     current_generation_keys: set[str],
     latest_generation_by_reaction: Mapping[str, str],
 ) -> None:
-    # A queue clear can remove the entry after state synthesis but before the
-    # record upsert succeeds.  Retry from the immutable snapshot, including
-    # a preparation that failed before the entry disappeared, but only after the
-    # current owner and artifact generation are revalidated on every attempt.
+    # A queue clear can drop the entry after state synthesis but before the record
+    # upsert. Retry the snapshot only after the owner and artifacts are revalidated.
     for key, item in list(pending_replays.items()):
         if key in current_generation_keys:
             continue
@@ -428,7 +429,7 @@ def _retry_terminal_replays_without_queue_entries(
             continue
         selected_owner = latest_generation_by_reaction.get(item.reaction_key)
         if selected_owner != key:
-            if selected_owner is not None and selected_owner != key:
+            if selected_owner is not None:
                 pending_replays.pop(key, None)
             continue
         try:
@@ -574,12 +575,9 @@ def reconcile_terminal_replays(
     """
     queue_root = roots.queue_root(cfg)
     before_statuses = {entry.queue_id: entry.status.value for entry in before_rows}
-    # Process startup has no observed status edge.  Treat the first queue
-    # snapshot as the replay cursor instead of inventing RUNNING origins for
-    # historical terminal rows.  A terminal row that really has unfinished
-    # side effects remains replayable through its durable marker below, while
-    # lifecycle reconciliation can still expose a real active -> terminal edge
-    # between ``before_rows`` and ``after_entries`` in this same poll.
+    # Startup has no observed edge, so the first snapshot is the cursor. Historical
+    # terminal rows stay closed history; a durable marker can still replay them, and
+    # this poll can still show an active -> terminal edge between the two reads.
     previous_statuses = (
         before_statuses
         if replay_state.reconcile_statuses is None
