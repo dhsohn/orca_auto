@@ -149,3 +149,43 @@ def test_live_owner_keeps_item_on_job_until_release_succeeds(
     assert entry.queue_id not in worker._running
     assert job.finalization is None
     assert entry.queue_id in replay
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="trailing-space directory names need POSIX")
+def test_cancelled_replay_of_trailing_space_legacy_dir_leaves_plain_sibling(
+    tmp_path: Path,
+) -> None:
+    from orca_auto.orca.queue.terminal_marker import terminal_replay_marker
+    from orca_auto.orca.statuses import RunStatus
+    from tests.conftest import write_run_state
+
+    plain = tmp_path / "rxn"
+    legacy = tmp_path / "rxn "
+    write_run_state(plain, status=RunStatus.RUNNING, job_id="task-plain")
+    legacy.mkdir()
+    state_file = plain / "job_state.json"
+    before = state_file.read_bytes()
+    marker = terminal_replay_marker(
+        reaction_dir=str(legacy),
+        task_id="task-legacy",
+        selected_inp="",
+        status="cancelled",
+        error="",
+    )
+    assert marker["observed_state"]["present"] is False
+
+    item = TerminalReplayWorkItem(
+        queue_root=tmp_path,
+        queue_id="q-legacy",
+        reaction_dir=str(legacy),
+        reaction_key="rxn ",
+        task_id="task-legacy",
+        observed_status="cancelled",
+        selected_inp="",
+        error="",
+    )
+    prepared = settlement.prepare(item)
+
+    assert prepared.state_prepared
+    assert state_file.read_bytes() == before
+    assert (legacy / "job_state.json").is_file()

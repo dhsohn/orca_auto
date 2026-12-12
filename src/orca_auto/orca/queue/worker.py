@@ -131,8 +131,8 @@ def _child_run_concluded(job: OrcaRunningJob) -> bool:
     current = get_entry_by_id(job.queue_root, job.queue_id)
     if current is None or current.status.value != STATUS_RUNNING:
         return True
-    reaction_dir = job.reaction_dir.strip()
-    if not reaction_dir:
+    reaction_dir = job.reaction_dir
+    if not reaction_dir.strip():
         return False
     state = load_state(Path(reaction_dir).expanduser().resolve())
     expected_job_id = (job.task_id or "").strip() or current.task_id or None
@@ -318,8 +318,8 @@ class OrcaQueueWorker(QueueWorkerLoop):
         for queue_id, job in self._running.items():
             slot_tokens.add(job.admission_token)
             queue_ids.add(queue_id)
-            reaction_dir = job.reaction_dir.strip()
-            if not reaction_dir:
+            reaction_dir = job.reaction_dir
+            if not reaction_dir.strip():
                 failures.append((queue_id, "blank_reaction_dir"))
                 continue
             try:

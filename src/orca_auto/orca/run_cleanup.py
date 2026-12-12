@@ -45,13 +45,12 @@ logger = logging.getLogger(__name__)
 
 
 def _resolved_path_text(path_text: str) -> str:
-    text = str(path_text).strip()
-    if not text:
+    if not path_text:
         return ""
     try:
-        return str(Path(text).expanduser().resolve())
+        return str(Path(path_text).expanduser().resolve())
     except OSError:
-        return text
+        return path_text
 
 
 _RowProtection = Literal["active", "pending_replay", "terminal"]

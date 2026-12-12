@@ -98,7 +98,7 @@ def _payload_run_id(payload: dict[str, Any]) -> str:
 
 
 def _entry_generation_key(entry: QueueEntry) -> tuple[str, str] | None:
-    reaction_dir = str(entry.metadata.get("reaction_dir") or "").strip()
+    reaction_dir = queue_entry_reaction_dir(entry)
     task_id = entry.task_id
     if not reaction_dir or not task_id:
         return None
@@ -166,7 +166,7 @@ def reconcile_orphaned_running_entries(
             if entry.status != QueueStatus.RUNNING:
                 continue
             queue_id = entry.queue_id
-            reaction_dir = str(queue_entry_reaction_dir(entry) or "").strip()
+            reaction_dir = queue_entry_reaction_dir(entry)
             normalized_dir = str(Path(reaction_dir).expanduser().resolve()) if reaction_dir else ""
             if not normalized_dir or not Path(normalized_dir).is_relative_to(
                 allowed_root.expanduser().resolve()
@@ -174,9 +174,11 @@ def reconcile_orphaned_running_entries(
                 continue
             if only_reaction_dirs is not None and normalized_dir not in only_reaction_dirs:
                 continue
+            # Admission slots persist ``work_dir`` stripped, so their keys can only
+            # name a spaced directory in that form.
             if queue_id in (protected_queue_ids or set()) or (
                 queue_id,
-                normalized_dir,
+                normalized_dir.strip(),
             ) in (protected_queue_keys or set()):
                 continue
             metadata = entry.metadata if isinstance(entry.metadata, dict) else {}
@@ -209,7 +211,7 @@ def _has_running_row_for_dir(allowed_root: Path, normalized_dir: str) -> bool:
             continue
         if entry.status != QueueStatus.RUNNING:
             continue
-        reaction_dir = str(queue_entry_reaction_dir(entry) or "").strip()
+        reaction_dir = queue_entry_reaction_dir(entry)
         if reaction_dir and str(Path(reaction_dir).expanduser().resolve()) == normalized_dir:
             return True
     return False

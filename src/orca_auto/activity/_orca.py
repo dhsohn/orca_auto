@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from orca_auto.activity.model import ActivityRecord, path_aliases, timestamp_metadata, unique_texts
+from orca_auto.activity.model import (
+    ActivityRecord,
+    path_aliases,
+    timestamp_metadata,
+    unique_texts,
+)
 from orca_auto.core.queue.deferral import queue_entry_admission_deferral_reason
 from orca_auto.core.queue.publication import QUEUE_RECORD_SYNC_BLOCKED_KEY
 from orca_auto.core.queue.types import QueueEntry
@@ -31,7 +36,7 @@ from orca_auto.orca.run_status import observed_queue_status
 def _resolved_dir(path_text: str) -> str:
     try:
         return str(Path(path_text).expanduser().resolve())
-    except OSError:
+    except (OSError, RuntimeError):
         return path_text
 
 
@@ -63,7 +68,7 @@ def queue_record(
     queue_id = entry.queue_id
     task_id = entry.task_id
     run_id = normalize_text(queue_entries.queue_entry_run_id(entry))
-    reaction_dir = normalize_text(queue_entries.queue_entry_reaction_dir(entry))
+    reaction_dir = queue_entries.queue_entry_reaction_dir(entry)
     snapshot_name = snapshot.name if snapshot is not None else ""
     snapshot_completed_at = snapshot.completed_at if snapshot is not None else ""
     snapshot_updated_at = snapshot.updated_at if snapshot is not None else ""
@@ -85,12 +90,7 @@ def queue_record(
             if invalid
             else TERMINAL_PUBLICATION_PENDING_ACTION,
         }
-    label = (
-        normalize_text(snapshot_name)
-        or normalize_text(Path(reaction_dir).name if reaction_dir else "")
-        or queue_id
-        or task_id
-    )
+    label = snapshot_name or Path(reaction_dir).name or queue_id or task_id
     # Rows admitted before the detail kind existed carry none; they are listed
     # as stored, without reopening their inputs.
     detail_kind = normalize_text(entry_metadata.get(QUEUE_DETAIL_KIND_KEY))
@@ -115,14 +115,13 @@ def queue_record(
         updated_at=updated_at,
         cancel_target=queue_id or run_id or reaction_dir,
         worker_log=normalize_text(entry_metadata.get("worker_log")),
-        aliases=unique_texts(
-            [
-                queue_id,
-                task_id,
-                run_id,
-                snapshot_run_id,
-                *list(path_aliases(reaction_dir, root=allowed_root)),
-            ]
+        aliases=tuple(
+            dict.fromkeys(
+                (
+                    *unique_texts([queue_id, task_id, run_id, snapshot_run_id]),
+                    *path_aliases(reaction_dir, root=allowed_root),
+                )
+            )
         ),
         ids=unique_texts([queue_id, run_id, snapshot_run_id]),
         metadata={

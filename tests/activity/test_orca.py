@@ -132,6 +132,31 @@ def test_catalog_does_not_reconcile_or_mutate_orphaned_running_entries(
     assert rows[0].status == expected_status
 
 
+@pytest.mark.parametrize("locked", ["water", "water "], ids=["plain", "spaced"])
+def test_catalog_run_lock_never_crosses_edge_whitespace_siblings(
+    allowed: Path, orca_config: str, locked: str
+) -> None:
+    rows = {"water": "q-plain", "water ": "q-spaced"}
+    for name in rows:
+        (allowed / name).mkdir()
+    queue_persistence.save_entries(
+        allowed,
+        [
+            make_queue_entry(
+                queue_id=queue_id, reaction_dir=allowed / name, status=QueueStatus.RUNNING
+            )
+            for name, queue_id in rows.items()
+        ],
+    )
+
+    with acquire_run_lock(allowed / locked):
+        by_id = _records_by_id(allowed)
+
+    assert {queue_id: row.status for queue_id, row in by_id.items()} == {
+        queue_id: "running" if name == locked else "pending" for name, queue_id in rows.items()
+    }
+
+
 def test_catalog_joins_queue_rows_with_their_own_state_only(
     allowed: Path,
     orca_config: str,
@@ -986,3 +1011,134 @@ def test_admission_blockers_follow_queue_row_order(
         "q-newer",
         "*",
     ]
+
+
+def test_path_aliases_never_collapse_edge_whitespace(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    for name in ("water ", "water /", "my water", "my water/"):
+        literal = name.rstrip("/")
+        assert _activity_model.path_aliases(f"{root}/{name}", root=root) == (
+            str(root / literal),
+            literal,
+        )
+
+
+def test_queue_cancel_keeps_a_symlink_to_a_spaced_directory_apart_from_its_plain_sibling(
+    allowed: Path,
+) -> None:
+    plain = allowed / "water"
+    plain.mkdir()
+    spaced = allowed / "water "
+    spaced.mkdir()
+    alias = allowed / "alias"
+    alias.symlink_to(spaced, target_is_directory=True)
+    queue_persistence.save_entries(
+        allowed, [make_queue_entry(queue_id="q-alias", reaction_dir=alias)]
+    )
+
+    for target in (str(plain), "water"):
+        payload, _error = activity.cancel_activity(target=target, runs_root=allowed)
+        assert payload["result"]["reason"] == "target_not_found"
+    assert [entry.status for entry in list_queue(allowed)] == [QueueStatus.PENDING]
+
+    payload, error = activity.cancel_activity(target=str(alias), runs_root=allowed)
+    assert (payload["activity_id"], error) == ("q-alias", "")
+
+
+def test_queue_cancel_rejects_edge_whitespace_and_keeps_interior_spaces(
+    allowed: Path, orca_config: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plain = allowed / "water"
+    spaced = allowed / "my water"
+    plain.mkdir()
+    spaced.mkdir()
+    stale = f"{plain} "
+    queue_persistence.save_entries(
+        allowed,
+        [
+            make_queue_entry(queue_id="q-water", reaction_dir=plain),
+            make_queue_entry(queue_id="q-stale", reaction_dir=stale),
+            make_queue_entry(queue_id="q-space", reaction_dir=spaced),
+        ],
+    )
+    rows = _records_by_id(allowed)
+    resolved = str(plain.resolve())
+    assert resolved in rows["q-water"].aliases
+    assert resolved not in rows["q-stale"].aliases
+    assert stale in rows["q-stale"].aliases
+    assert rows["q-stale"].metadata["reaction_dir"] == stale
+
+    def statuses() -> dict[str, QueueStatus]:
+        return {entry.queue_id: entry.status for entry in list_queue(allowed)}
+
+    pending = {
+        "q-water": QueueStatus.PENDING,
+        "q-stale": QueueStatus.PENDING,
+        "q-space": QueueStatus.PENDING,
+    }
+    for target in (stale, f"{plain} /", "q-water "):
+        assert cli_main(["queue", "cancel", target, "--json", "--config", orca_config]) == 1
+        captured = capsys.readouterr()
+        payload = json.loads(captured.out)
+        assert payload["ok"] is False
+        assert payload["result"]["reason"] == "target_not_found"
+        assert "leading or trailing whitespace" in payload["error"]
+        assert "Traceback" not in captured.err
+        assert statuses() == pending
+
+    assert cli_main(["queue", "cancel", str(plain), "--json", "--config", orca_config]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["activity_id"] == "q-water"
+    assert statuses() == {
+        "q-water": QueueStatus.CANCELLED,
+        "q-stale": QueueStatus.PENDING,
+        "q-space": QueueStatus.PENDING,
+    }
+
+    assert cli_main(["queue", "cancel", str(spaced), "--json", "--config", orca_config]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["activity_id"] == "q-space"
+    assert payload["result"]["reaction_dir"] == str(spaced)
+    assert statuses()["q-stale"] is QueueStatus.PENDING
+    assert statuses()["q-space"] is QueueStatus.CANCELLED
+
+
+def test_queue_cancel_isolates_a_running_symlink_loop_row(
+    allowed: Path,
+    orca_config: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    valid = allowed / "valid-job"
+    valid.mkdir()
+    loop = allowed / "stale-loop"
+    loop.symlink_to(loop.name, target_is_directory=True)
+    real_resolve = Path.resolve
+
+    def resolve(self: Path, strict: bool = False) -> Path:
+        # Python before 3.13 raises RuntimeError for a symlink loop; later ones do not.
+        if loop.name in self.parts:
+            raise RuntimeError(f"Symlink loop from {self!r}")
+        return real_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    queue_persistence.save_entries(
+        allowed,
+        [
+            make_queue_entry(queue_id="q-loop", reaction_dir=loop, status=QueueStatus.RUNNING),
+            make_queue_entry(queue_id="q-valid", reaction_dir=valid),
+        ],
+    )
+
+    assert cli_main(["queue", "cancel", str(valid), "--json", "--config", orca_config]) == 0
+    assert json.loads(capsys.readouterr().out)["activity_id"] == "q-valid"
+    assert {
+        entry.queue_id: (entry.status, entry.cancel_requested) for entry in list_queue(allowed)
+    } == {
+        "q-loop": (QueueStatus.RUNNING, False),
+        "q-valid": (QueueStatus.CANCELLED, True),
+    }
+
+    # The loop row itself stays cancellable by its stored path.
+    assert cli_main(["queue", "cancel", str(loop), "--json", "--config", orca_config]) == 0
+    assert json.loads(capsys.readouterr().out)["activity_id"] == "q-loop"

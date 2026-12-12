@@ -49,7 +49,7 @@ from ..app_ids import ORCA_AUTO_ORCA_APP_NAME, ORCA_ENGINE, ORCA_TASK_KIND
 from ..config import AppConfig
 from . import adapter as queue_adapter
 from . import roots
-from .entries import TERMINAL_REPLAY_FENCE_ONLY_METADATA_KEY, same_generation
+from .entries import TERMINAL_REPLAY_FENCE_ONLY_METADATA_KEY, metadata_reaction_dir, same_generation
 from .job_records import upsert_row_job_record
 from .orphans import reconcile_dead_running_rows_for_dir
 
@@ -158,7 +158,7 @@ def _enqueue_attempt_identity(
 
     token = normalize_text(enqueue_metadata.get(QUEUE_RECORD_SYNC_TOKEN_KEY))
     owner_start = normalize_text(enqueue_metadata.get(QUEUE_RECORD_SYNC_OWNER_START_KEY))
-    job_dir = normalize_text(enqueue_metadata.get("reaction_dir"))
+    job_dir = metadata_reaction_dir(enqueue_metadata)
     try:
         owner_pid = int(enqueue_metadata.get(QUEUE_RECORD_SYNC_OWNER_PID_KEY, 0) or 0)
     except (TypeError, ValueError):
@@ -184,7 +184,7 @@ def _row_matches_enqueue_attempt(current: QueueEntry, identity: _EnqueueAttemptI
         current_priority = int(current.priority)
     except (TypeError, ValueError):
         return False
-    current_job_dir = normalize_text(metadata.get("reaction_dir"))
+    current_job_dir = metadata_reaction_dir(metadata)
     if current_job_dir:
         current_job_dir = str(Path(current_job_dir).expanduser().resolve())
     return bool(

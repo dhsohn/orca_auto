@@ -243,10 +243,10 @@ def terminal_replay_marker(
     status: str,
     error: str,
 ) -> dict[str, Any]:
-    reaction_text = str(reaction_dir or "").strip()
+    reaction_text = str(reaction_dir or "")
     fingerprint = (
         load_state_generation_fingerprint(Path(reaction_text).expanduser().resolve())
-        if reaction_text
+        if reaction_text.strip()
         else StateGenerationFingerprint(present=False, readable=True)
     )
     return {

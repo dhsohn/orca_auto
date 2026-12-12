@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from orca_auto.core.paths.validation import (
+    has_edge_whitespace,
     is_rejected_windows_path,
     is_subpath,
     validate_configured_executable_path,
@@ -20,6 +21,22 @@ from orca_auto.core.paths.validation import (
 )
 def test_windows_path_rejection(path_text: str) -> None:
     assert is_rejected_windows_path(path_text)
+
+
+@pytest.mark.parametrize(
+    "path_text",
+    ["/water ", "/water /", "/water/ ", " /water", "/my water /job", "water ", "/water\t", " "],
+)
+def test_edge_whitespace_in_any_component_is_found(path_text: str) -> None:
+    assert has_edge_whitespace(path_text)
+
+
+@pytest.mark.parametrize(
+    "path_text",
+    ["", "/", "/water", "/water/", "/my water", "/my water/job", "batch/water", "./water"],
+)
+def test_interior_spaces_and_trailing_slashes_are_not_edge_whitespace(path_text: str) -> None:
+    assert not has_edge_whitespace(path_text)
 
 
 def test_executable_validation_rejects_symlink_to_windows_executable(tmp_path: Path) -> None:

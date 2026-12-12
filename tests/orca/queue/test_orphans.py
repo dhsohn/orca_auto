@@ -7,12 +7,16 @@ from pathlib import Path
 
 import pytest
 
+from orca_auto.core.admission import reserve_slot
 from orca_auto.core.queue import store as queue_store
 from orca_auto.core.queue.persistence import queue_lock_path
 from orca_auto.core.queue.types import QueueEntry, QueueStatus
 from orca_auto.core.utils.lock import held_file_lock_payload
-from orca_auto.orca.queue.orphans import reconcile_orphaned_running_entries
-from tests.conftest import enqueue_entry, make_queue_entry
+from orca_auto.orca.queue.orphans import (
+    reconcile_dead_running_rows_for_dir,
+    reconcile_orphaned_running_entries,
+)
+from tests.conftest import enqueue_entry, make_queue_entry, write_run_state
 
 
 def _record_saves(
@@ -69,3 +73,76 @@ def test_reconcile_without_orphans_does_not_write(
 
     assert reconcile_orphaned_running_entries(queue_root, ignore_worker_pid=True) == 0
     assert saves == []
+
+
+_SPACED_SIBLINGS = {"water": "q-plain", "water ": "q-spaced"}
+
+
+def _enqueue_running_siblings(queue_root: Path, *, completed: str) -> None:
+    """One dead RUNNING row per sibling; only ``completed`` finished its run."""
+    for name, queue_id in _SPACED_SIBLINGS.items():
+        reaction_dir = queue_root / name
+        task_id = f"task-{queue_id}"
+        write_run_state(
+            reaction_dir,
+            status="completed" if name == completed else "failed",
+            job_id=task_id,
+            run_id=f"run-{queue_id}",
+        )
+        enqueue_entry(
+            queue_root,
+            make_queue_entry(
+                queue_id=queue_id,
+                task_id=task_id,
+                reaction_dir=reaction_dir,
+                status=QueueStatus.RUNNING,
+            ),
+        )
+
+
+@pytest.mark.parametrize("submitted", ["water", "water "], ids=["plain", "spaced"])
+def test_dead_row_recovery_keeps_a_spaced_directory_apart_from_its_plain_sibling(
+    queue_root: Path,
+    tmp_path: Path,
+    submitted: str,
+) -> None:
+    _enqueue_running_siblings(queue_root, completed=submitted)
+
+    assert (
+        reconcile_dead_running_rows_for_dir(
+            queue_root,
+            str(queue_root / submitted),
+            admission_root=tmp_path / "admission",
+        )
+        == 1
+    )
+
+    assert {row.queue_id: row.status for row in queue_store.list_queue(queue_root)} == {
+        queue_id: QueueStatus.COMPLETED if name == submitted else QueueStatus.RUNNING
+        for name, queue_id in _SPACED_SIBLINGS.items()
+    }
+
+
+def test_dead_row_recovery_honors_a_live_slot_of_a_spaced_directory(
+    queue_root: Path,
+    tmp_path: Path,
+) -> None:
+    _enqueue_running_siblings(queue_root, completed="water ")
+    admission_root = tmp_path / "admission"
+    assert reserve_slot(
+        admission_root,
+        1,
+        source="queue_worker",
+        state="reserved",
+        work_dir=str(queue_root / "water "),
+        queue_id=_SPACED_SIBLINGS["water "],
+    )
+
+    assert (
+        reconcile_dead_running_rows_for_dir(
+            queue_root,
+            str(queue_root / "water "),
+            admission_root=admission_root,
+        )
+        == 0
+    )
