@@ -150,7 +150,9 @@ def select_latest_inp(reaction_dir: Path) -> Path:
         )
         for candidate in candidates
     ]
-    candidates.sort(key=lambda p: (p.stat().st_mtime_ns, p.name.lower()), reverse=True)
+    # Only the timestamp is descending. Use the exact name as a final tie-break
+    # on case-sensitive filesystems, independent of directory iteration order.
+    candidates.sort(key=lambda p: (-p.stat().st_mtime_ns, p.name.casefold(), p.name))
     if len(candidates) > 1:
         logger.warning(
             "Multiple ORCA .inp candidates found in %s; selected newest input %s",

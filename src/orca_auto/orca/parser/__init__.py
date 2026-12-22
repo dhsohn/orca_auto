@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from ..frequencies import final_hessian_text
 from ..orca_chemistry import build_formula as _build_formula
 from ..output_status import iter_output_lines, last_optimization_convergence
 from .extractors import (
@@ -199,7 +200,7 @@ def _final_stage_text(
     """
     if final_energy is None or published_energy is None:
         return None
-    return text[final_energy.end() :]
+    return final_hessian_text(text[final_energy.end() :])
 
 
 def _populate_thermodynamics(result: OrcaResult, stage_text: str | None) -> None:

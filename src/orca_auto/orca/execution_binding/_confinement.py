@@ -9,8 +9,10 @@ from typing import Any
 
 from orca_auto.core.artifacts import (
     EXECUTION_PROVENANCE_FILE,
+    RUN_REPORT_HTML_FILE,
     RUN_REPORT_JSON_FILE,
     RUN_STATE_FILE,
+    SI_BLOCK_MD_FILE,
 )
 from orca_auto.core.confined_io import (
     atomic_write_confined_bytes,
@@ -25,8 +27,10 @@ from ._models import _RouteOutputs
 _GENERATION_RUNTIME_FILE_NAMES = frozenset(
     {
         EXECUTION_PROVENANCE_FILE,
+        RUN_REPORT_HTML_FILE,
         RUN_REPORT_JSON_FILE,
         RUN_STATE_FILE,
+        SI_BLOCK_MD_FILE,
     }
 )
 

@@ -9,13 +9,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..evidence import parsed_output_facts
-from ..frequencies import ModeSummary, mode_summaries
+from ..evidence import final_out_path, parsed_final_output, parsed_output_facts
+from ..frequencies import FrequencyAnalysis, ModeSummary, mode_summaries
 from ..parser import KCAL_PER_HARTREE
 from ..parser.extractors import parse_optimization_cycles
 from .attempts import (
     AttemptReportRow,
     attempt_dicts,
+    attempt_index_for_output,
     attempt_report_rows,
     attempts_metric_card,
     attempts_table_html,
@@ -141,6 +142,24 @@ def _neb_ts_steps(out_path: Path) -> tuple[tuple[int, float], ...]:
     return parse_neb_output(out_path).ts_steps
 
 
+def _neb_frequencies(
+    state: Mapping[str, Any], attempts: Sequence[Mapping[str, Any]]
+) -> tuple[FrequencyAnalysis | None, int | None]:
+    """An earlier attempt's Hessian cannot characterize a new final energy."""
+    out_path = final_out_path(state)
+    if out_path is not None:
+        try:
+            result, analysis = parsed_final_output(out_path)
+        except OSError:
+            return None, None
+        if analysis is not None:
+            return analysis, attempt_index_for_output(attempts, out_path)
+        if result.energy_hartree is not None:
+            return None, None
+    # Keep the attempt history available when the last attempt produced no output.
+    return latest_frequency_analysis(attempts)
+
+
 def collect_neb_report_data(state: Mapping[str, Any], header: ReportHeader) -> NebReportData:
     attempts = attempt_dicts(state)
     parsed_attempts = [parse_attempt_output(attempt, parse_neb_output) for attempt in attempts]
@@ -168,7 +187,7 @@ def collect_neb_report_data(state: Mapping[str, Any], header: ReportHeader) -> N
         if final_energy is None and ts_steps:
             final_energy = ts_steps[-1][1]
 
-    analysis, frequency_attempt_index = latest_frequency_analysis(attempts)
+    analysis, frequency_attempt_index = _neb_frequencies(state, attempts)
 
     return NebReportData(
         header=header,

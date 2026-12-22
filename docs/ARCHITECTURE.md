@@ -389,3 +389,4 @@ When to write an ADR, its rules and its template are in [the ADR guide](adr/READ
 
 - [ADR 0021: Private engine-time MOInp copies](adr/0021-private-engine-moinp-copies.md)
 - [ADR 0022: NEB-TS candidate handoff](adr/0022-standalone-neb-candidate.md)
+- [ADR 0023. Recover a committed run before publishing an outcome](adr/0023-terminal-evidence-recovery.md)

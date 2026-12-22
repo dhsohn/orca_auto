@@ -79,12 +79,13 @@ from .adapter import (
     requeue_running_entry,
     worker_log_path,
 )
-from .entries import queue_entry_reaction_dir
+from .entries import queue_entry_generation_token, queue_entry_reaction_dir
 from .job_records import upsert_row_job_record
 from .models import OrcaRunningJob, OrcaWorkerReplayState, TerminalReplayWorkItem
 from .notifications import notify_queued_jobs
 from .orphans import reconcile_orphaned_running_entries
 from .terminal_marker import terminal_status_from_run_state
+from .terminal_state import generation_terminal_state
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +139,25 @@ def _child_run_concluded(job: OrcaRunningJob) -> bool:
     expected_job_id = (job.task_id or "").strip() or current.task_id or None
     if not state or not payload_matches_expected_job_id(state, expected_job_id):
         return False
+    if (
+        state.get("status") == STATUS_RUNNING
+        and (generation := state.get("queue_generation"))
+        and generation == queue_entry_generation_token(current)
+    ):
+        # A root refresh can fail after the terminal execution was committed.
+        # Hand ambiguous evidence to the locked finalizer, never to a requeue.
+        try:
+            committed = generation_terminal_state(
+                Path(reaction_dir).resolve(),
+                state,
+                queue_id=job.queue_id,
+                queue_generation=generation,
+            )
+        except RuntimeError:
+            logger.exception("Cannot verify execution evidence at shutdown: %s", job.queue_id)
+            return True
+        if committed is not None:
+            state = committed
     # Crash recovery closes the previous attempt's root state as failed
     # ``crashed_recovery`` before this child runs, and a resumed run clears its
     # final result before setting it running (ADR 0009); neither is this

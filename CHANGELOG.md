@@ -8,6 +8,13 @@ in [docs/RELEASE.md](docs/RELEASE.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- Recovery preserves a verified terminal result if the job root update fails. It also publishes a missing `machine.json` when a worker stops between writing the state and writing the report. Existing terminal reports stay immutable.
+- NEB-TS HTML and SI reports now exclude frequencies from before the final refinement. A gap or duplicate in a numbered mode table invalidates that frequency section.
+- When modification times tie, `run-dir` chooses the alphabetically first file. Explicit `%maxcore` values must be positive integers in MB. Values such as `4GB` and `1e4` are rejected.
+- New submissions apply the XYZ atom limit to single-structure NEB endpoint and TS aliases. Input dependencies cannot use `job_report.html` or `si_block.md`. For pending jobs with either name, rename the source dependency, update the input and resubmit.
+
 ## [12.0.2] - 2026-12-13
 
 ### Changed

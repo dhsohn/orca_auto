@@ -24,7 +24,7 @@ import pytest
 from orca_auto.orca.report.publication import write_report_files
 from tests.engine_artifact_helpers import bind_report_generation
 from tests.machine_contract_helpers import validate_common_machine
-from tests.orca_output_helpers import si_out_text
+from tests.orca_output_helpers import COORDS_BLOCK, FREQ_TS_BLOCK, NEB_TS_CYCLES_BLOCK, si_out_text
 
 _ROUTE = "wB97X-D3 def2-TZVP OptTS Freq"
 _GEOMETRY = "* xyz 0 1\nC 0 0 0\nH 0 0 1.1\n*\n"
@@ -251,3 +251,43 @@ def test_failed_or_unavailable_ts_evidence_supports_no_stationary_claim(
     if imaginary is not None and not constrained:
         # The unconstrained count is still compared with the TS criterion.
         assert "expected 1 for a TS" in html
+
+
+@pytest.mark.parametrize("final_freq", [False, True], ids=["candidate", "verified-saddle"])
+def test_neb_ts_reports_share_the_refined_hessian(tmp_path: Path, final_freq: bool) -> None:
+    route = "! NEB-TS HF STO-3G\n"
+    output = (
+        route
+        + COORDS_BLOCK
+        + NEB_TS_CYCLES_BLOCK
+        + FREQ_TS_BLOCK
+        + "Final Gibbs free energy ... -343.951000 Eh\n"
+        + "*** THE TS OPTIMIZATION HAS CONVERGED ***\n"
+    )
+    if final_freq:
+        output += FREQ_TS_BLOCK.replace("-410.20", "-512.30")
+        output += "Final Gibbs free energy ... -343.965000 Eh\n"
+    reason = "ts_criteria_met" if final_freq else "neb_ts_candidate_converged"
+    result = _publish(
+        tmp_path,
+        "neb",
+        inp_text=route + "* xyz 0 2\nH 0 0 0\nO 1.2 0 0\nO 3 0 0\n*\n",
+        out_text=output + "****ORCA TERMINATED NORMALLY****\n",
+        status="completed",
+        reason=reason,
+    )
+    validate_common_machine(result["machine_path"])
+    science = result["science"]
+    assert science["reason"] == reason
+    assert science["imaginary_frequency_count"] == (1 if final_freq else None)
+    assert science["stationary_point"] == ("first_order_saddle" if final_freq else "unverified")
+    html, si = result["html"], result["si"]
+    assert "-410.2" not in html and "-410.2" not in si
+    assert "-343.951000" not in si
+    if final_freq:
+        assert "Nimag = 1" in si and "-512.3" in si and "-343.965000" in si
+        assert "Imaginary frequencies" in html and "-512.3" in html
+    else:
+        assert "Nimag =" not in si and "G-E(el)" not in si
+        assert "stationary point is uncharacterized" in si
+        assert "Imaginary frequencies" not in html

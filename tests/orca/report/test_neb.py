@@ -331,3 +331,24 @@ def test_neb_ts_irc_report_composes_neb_and_irc_sections(tmp_path: Path) -> None
     assert "Vibrational summary" in text
     assert "initial NEB-TS" in text
     assert text.count('<div class="metric-label">Imaginary frequencies</div>') == 1
+
+
+def test_refined_neb_candidate_cannot_inherit_a_previous_attempt_hessian(tmp_path: Path) -> None:
+    (tmp_path / "rxn.inp").write_text("! NEB-TS HF STO-3G\n")
+    earlier = tmp_path / "prior.out"
+    write_neb_out(earlier)
+    state = _state(tmp_path, earlier)
+    final = tmp_path / "final.out"
+    final.write_text(
+        "FINAL SINGLE POINT ENERGY -344.0\n"
+        "*** THE TS OPTIMIZATION HAS CONVERGED ***\n"
+        "****ORCA TERMINATED NORMALLY****\n"
+    )
+    state["attempts"].append({"index": 2, "out_path": str(final)})
+    state["final_result"].update(last_out_path=str(final), reason="neb_ts_candidate_converged")
+
+    data = _neb_data(tmp_path, state)
+
+    assert data.imaginary_count is None
+    assert data.frequency_attempt_index is None
+    assert data.mode_summaries == ()

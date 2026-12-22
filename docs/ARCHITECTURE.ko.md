@@ -369,3 +369,4 @@ ADR을 언제 쓰는지, 작성 규칙과 템플릿은 [ADR 안내](adr/README.m
 
 - [ADR 0021: 엔진 실행 시점의 전용 MOInp 사본](adr/0021-private-engine-moinp-copies.md)
 - [ADR 0022: NEB-TS candidate handoff](adr/0022-standalone-neb-candidate.md)
+- [ADR 0023. 종료 결과 발행 전 저장된 실행 근거 복구](adr/0023-terminal-evidence-recovery.md)
