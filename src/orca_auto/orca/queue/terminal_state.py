@@ -285,9 +285,16 @@ def _record_terminal_run_state(
                     # earlier crashed run stays frozen. The queue retains the
                     # precise rejection or exit error.
                     return execution.get("run_id"), RunStatus.FAILED.value
-                result = execution.get("final_result")
-                assert result is not None
-                if not terminal_status_from_run_state(state):
+                root_terminal = terminal_status_from_run_state(state)
+                if status != RunStatus.COMPLETED or not root_terminal:
+                    # Failed and cancelled exits refresh the root before slot release.
+                    # Keep its verified notification claims, which the generation omits.
+                    result = (
+                        state.get("final_result")
+                        if root_terminal
+                        else execution.get("final_result")
+                    )
+                    assert result is not None
                     finalize_state(
                         job_dir, execution, status=execution["status"], final_result=result
                     )

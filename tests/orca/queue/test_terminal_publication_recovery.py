@@ -209,3 +209,34 @@ def test_replay_does_not_synthesize_over_bound_result_without_root_identity(runn
         settlement.prepare(item)
     assert generation.read_bytes() == original
     assert not (out.parent / "machine.json").exists()
+
+
+def test_failed_replay_refreshes_root_without_losing_notification_claim(running_sp):
+    worker, entry, job_dir, current, _, out = running_sp
+    out.write_text("ORCA finished by error termination\n", encoding="utf-8")
+    current["attempts"][0].update(
+        return_code=1, analyzer_status="failed", analyzer_reason="error_termination"
+    )
+    result = build_final_result(
+        status="failed",
+        analyzer_status="failed",
+        reason="error_termination",
+        last_out_path=str(out),
+        resumed=False,
+    )
+    claim = "2026-12-01T03:04:05Z"
+    result["finished_notification_claimed_at"] = claim
+    state.finalize_state(job_dir, current, status="failed", final_result=result)
+    generation = state_path(out.parent)
+    before = generation.read_bytes(), generation.stat().st_mtime_ns
+    assert adapter.mark_failed(worker.queue_root, entry.queue_id, error="exit_code=1")
+    row = adapter.get_entry_by_id(worker.queue_root, entry.queue_id)
+    item = settlement.work_item_for_row(worker.queue_root, row)
+    with patch.object(
+        state, "atomic_write_confined_bytes", wraps=state.atomic_write_confined_bytes
+    ) as writes:
+        assert settlement.prepare(item).resolved_status == "failed"
+    targets = [call.args[1] for call in writes.call_args_list]
+    assert targets.count(state_path(job_dir)) == 1
+    assert load_state(job_dir)["final_result"]["finished_notification_claimed_at"] == claim
+    assert (generation.read_bytes(), generation.stat().st_mtime_ns) == before
