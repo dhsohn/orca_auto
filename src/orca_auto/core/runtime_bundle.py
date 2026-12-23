@@ -4,12 +4,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import stat
 from pathlib import Path
 from typing import Any
 
 RUNTIME_MANIFEST_NAME = "orca_auto_runtime.json"
 PROCESS_RUNTIME_BUILD_ENV = "ORCA_AUTO_PROCESS_RUNTIME_BUILD"
+
+
+def validate_releases_root(path: Path, owner: int, *, fd: int | None = None) -> None:
+    info = path.lstat() if fd is None else os.fstat(fd)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != owner or info.st_mode & 0o022:
+        raise ValueError(
+            f"unsafe releases directory {path}: use a directory owned by uid {owner} "
+            "without group or other write permissions"
+        )
 
 
 def content_sha256(path: Path) -> str:

@@ -62,6 +62,7 @@ from orca_auto.core.queue.worker.pid_file import (
     worker_pid_file_path,
     write_worker_pid_file,
 )
+from orca_auto.core.runtime_bundle import validate_releases_root
 from orca_auto.core.statuses import STATUS_PENDING, STATUS_RUNNING
 from orca_auto.core.utils.lock import file_lock
 from orca_auto.orca.execution_binding import retire_snapshot_intent_for_row
@@ -198,6 +199,8 @@ class OrcaQueueWorker(QueueWorkerLoop):
         self.config_path = str(config_path or "").strip()
         self.queue_root = roots.queue_root(cfg)
         self._base_runtime = child_runtime.installed_base()
+        if self._base_runtime is not None:
+            validate_releases_root(self._base_runtime.parent, self._base_runtime.stat().st_uid)
         self._launch_stack = contextlib.ExitStack()
         self._child_runtime: child_runtime.ChildRuntime | None = None
         self.admission_root = admission_dir(cfg.runtime.allowed_root)
@@ -579,6 +582,8 @@ class OrcaQueueWorker(QueueWorkerLoop):
                             self._child_runtime = self._launch_stack.enter_context(
                                 child_runtime.for_launch(self._base_runtime, self.queue_root)
                             )
+                        except child_runtime.PublicationBusy:
+                            return "blocked", None
                         except Exception:
                             logger.exception("Queue admission paused: invalid child runtime")
                             return "blocked", None

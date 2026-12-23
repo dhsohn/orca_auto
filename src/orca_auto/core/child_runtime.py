@@ -20,6 +20,7 @@ from orca_auto.core.runtime_bundle import (
     RUNTIME_MANIFEST_NAME,
     content_sha256,
     runtime_root_for_import_source,
+    validate_releases_root,
     verify_runtime_bundle,
 )
 from orca_auto.core.utils.persistence import fsync_directory, open_pinned_readonly
@@ -52,6 +53,10 @@ class ChildRuntime:
             PROCESS_RUNTIME_BUILD_ENV: self.build,
             "ORCA_AUTO_PROCESS_IMPORT_SOURCE": str(self.source),
         }
+
+
+class PublicationBusy(BlockingIOError):
+    """An exclusive publisher holds the releases lock during admission."""
 
 
 def installed_base() -> Path | None:
@@ -196,13 +201,15 @@ def _encode(base: ChildRuntime, target: ChildRuntime) -> bytes:
 
 
 @contextmanager
-def _lock(root: Path, *, write: bool) -> Iterator[int]:
+def _lock(root: Path, *, write: bool, wait: bool = True) -> Iterator[int]:
     fd = os.open(root.parent, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
     try:
-        info = os.fstat(fd)
-        if info.st_uid != root.stat().st_uid or info.st_mode & 0o022:
-            raise ValueError("releases directory must be controlled by the base owner")
-        fcntl.flock(fd, fcntl.LOCK_EX if write else fcntl.LOCK_SH | fcntl.LOCK_NB)
+        validate_releases_root(root.parent, root.stat().st_uid, fd=fd)
+        operation = fcntl.LOCK_EX if write else fcntl.LOCK_SH
+        try:
+            fcntl.flock(fd, operation if wait else operation | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise PublicationBusy from exc
         yield fd
     finally:
         os.close(fd)
@@ -214,7 +221,7 @@ def for_launch(root: Path, runs_root: Path) -> Iterator[ChildRuntime]:
     runs = runs_root.resolve()
     if root.parent.is_relative_to(runs) or runs.is_relative_to(root.parent):
         raise ValueError("keep releases and runs_root in disjoint trees")
-    with _lock(root, write=False):
+    with _lock(root, write=False, wait=False):
         base = _verify(root)
         if os.environ.get(PROCESS_RUNTIME_BUILD_ENV, base.build) != base.build:
             raise ValueError("base build differs from running worker")

@@ -42,6 +42,12 @@ preparer never contacts a package index.
   --releases-root "$HOME/.local/share/orca_auto/releases"
 ```
 
+Preparation creates the releases directory with mode `0755` subject to umask.
+Preparation and worker startup reject a directory with the wrong owner or group
+or other write access, even before the first selection. Review existing contents
+and permissions before upgrading. During publication, child runtime `status`
+waits and the worker retries admission on its next poll.
+
 The runtime holds the ORCA package and its dependencies. Follow
 [the 7.0 cutover](RELEASE.md#upgrading-to-70) when replacing a 6.x or older
 installation.

@@ -4,6 +4,8 @@ import base64
 import csv
 import hashlib
 import io
+import os
+import stat
 import subprocess
 import sys
 import tarfile
@@ -24,7 +26,27 @@ from scripts.check_distributions import (
     _unpack_sdist,
 )
 from scripts.check_wheel_contents import check_wheel_contents
+from scripts.prepare_runtime import _prepare_releases_root
 from tests.runtime_helpers import unseal_runtime
+
+
+@pytest.mark.parametrize(("mask", "mode"), [(0o002, 0o755), (0o077, 0o700)])
+def test_prepare_releases_root_respects_umask(tmp_path: Path, mask: int, mode: int) -> None:
+    previous = os.umask(mask)
+    try:
+        releases = _prepare_releases_root(tmp_path / "releases")
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE(releases.stat().st_mode) == mode
+
+
+def test_prepare_rejects_writable_releases_without_changing_it(tmp_path: Path) -> None:
+    releases = tmp_path / "releases"
+    releases.mkdir()
+    releases.chmod(0o775)
+    with pytest.raises(ValueError, match="group or other write"):
+        _prepare_releases_root(releases)
+    assert stat.S_IMODE(releases.stat().st_mode) == 0o775
 
 
 def _wheel(

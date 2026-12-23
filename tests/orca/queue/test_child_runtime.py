@@ -7,9 +7,11 @@ import json
 import os
 import time
 import venv
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -24,7 +26,7 @@ from orca_auto.core.runtime_bundle import (
 )
 from orca_auto.orca.queue.adapter import enqueue, worker_log_path
 from orca_auto.orca.queue.worker import OrcaQueueWorker
-from tests.queue_worker_helpers import current_orca_queue_metadata, queue_statuses
+from tests.queue_worker_helpers import ChildStarter, current_orca_queue_metadata, queue_statuses
 from tests.runtime_helpers import unseal_runtime
 
 _CHILD = """
@@ -120,6 +122,52 @@ def _started(root: Path, job: str) -> str:
             return marker.read_text()
         time.sleep(0.02)
     pytest.fail(f"child {job} did not start")
+
+
+def test_worker_rejects_writable_releases_before_first_selection(
+    base: Path, make_worker: Callable[..., OrcaQueueWorker]
+) -> None:
+    base.parent.chmod(0o775)
+    with pytest.raises(ValueError, match="group or other write"):
+        make_worker()
+    assert base.parent.stat().st_mode & 0o777 == 0o775
+
+
+def test_admission_quietly_retries_after_publication(
+    base: Path,
+    make_worker: Callable[..., OrcaQueueWorker],
+    child_starter: ChildStarter,
+    queue_root: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    worker = make_worker(start=child_starter)
+    job = _enqueue(queue_root, "pending")
+    with child_runtime._lock(base, write=True):
+        assert worker._fill_slots() == "blocked"
+        assert "invalid child runtime" not in caplog.text
+        assert queue_statuses(queue_root) == {job: QueueStatus.PENDING}
+        assert not list_slots(worker.admission_root)
+    assert worker._fill_slots() == "processed"
+    assert [call.entry.queue_id for call in child_starter.started] == [job]
+
+
+def test_status_waits_for_publication(base: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    attempted = Event()
+    flock = fcntl.flock
+
+    def observe(fd: int, operation: int) -> None:
+        if operation & fcntl.LOCK_SH:
+            assert not operation & fcntl.LOCK_NB
+            attempted.set()
+        flock(fd, operation)
+
+    monkeypatch.setattr(fcntl, "flock", observe)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with child_runtime._lock(base, write=True):
+            status = pool.submit(child_runtime.main, ["status"])
+            assert attempted.wait(timeout=5)
+            assert not status.done()
+        assert status.result(timeout=15) == 0
 
 
 def test_overlapping_children_keep_their_reporting_build(
