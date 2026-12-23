@@ -24,6 +24,16 @@ ORCA_auto는 Linux 및 WSL 환경에서 Python 3.11+ 및 systemd 기반으로 �
 | `scratch list` | `orca.runtime.scratch_root` 아래의 RAM scratch 워크스페이스 목록과, 비활성(non-live) 워크스페이스가 새 scratch 실행을 막고 있는지 표시합니다. 차단 항목이 있어도 종료 코드는 0이며 `--json`을 지원합니다. |
 | `scratch clear NAME` / `--all-stale` | 비활성(`stale`, `unverifiable`, `invalid-manifest`) scratch 워크스페이스를 제거합니다. 실행 중(live)인 워크스페이스는 거부하며, 거부된 대상이 있으면 종료 코드 1을 반환하고 `--all-stale`에서 제거할 항목이 없으면 0을 반환합니다. durable generation의 publication 임시 파일은 manifest가 유효하고 generation이 `runs_root` 아래에 있을 때만 정리하며, 그 외에는 경로를 건드리지 않고 `durable_note`에 사유를 기록합니다. |
 
+### 준비된 자식 런타임
+
+[기본 런타임](RUNTIME.ko.md)의 `python -I -B -m orca_auto.core.child_runtime`에서
+`activate PATH`, `status`, `reset`은 다음 자식 빌드를 선택, 검증, 기본값으로 복원합니다.
+성공하면 JSON으로 `base_root`, `base_build`, `runtime_root`, `build_id`, `version`,
+`protocol`, `receipt_sha256`을 출력하고 0으로 종료합니다. 거부는 1, 사용법 오류는 2입니다.
+같은 X.Y와 자식 프로토콜을 지원하는 검증된 형제 설치본만 허용합니다. 잘못된 선택은
+예약과 인수 전에 새 시작을 차단합니다. 실행 중인 자식은 보고까지 기존 빌드를 유지합니다.
+부모와 서비스 최신성 기준은 그대로입니다([ADR 0024](adr/0024-prepared-child-runtime.md)).
+
 ### JSON 출력과 종료 코드
 - 모든 `--json` 문서는 `ok`를 포함하며, 명령이 종료 코드 0으로 끝날 때만 `true`입니다. 실패한 명령은 stdout에 `{"ok": false, "error": "<message>"}`를 출력하고 stderr에도 `error:` 줄을 기록합니다.
 - 종료 코드 0은 성공 또는 처리할 것이 없음, 1은 거부·실패·잘못된 명령, 2는 argparse 사용법 오류입니다. `sudo`/`systemctl`의 원래 종료 코드는 그대로 전달하지 않습니다.

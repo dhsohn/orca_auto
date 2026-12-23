@@ -132,3 +132,44 @@ files, or run pip inside a prepared runtime. Rebuild into a new directory instea
 The prepared virtual environment depends on the host Python standard library and operating-system shared libraries. Configuration and calculation data stay mutable and are excluded from the build receipt; the receipt has no publisher signature.
 
 `make check-packages` verifies real wheel preparation, idempotent reuse, a fake ORCA worker using the installed interpreter, rendering the pinned service plan, and that an interpreter started without `-B` writes nothing into a writable copy of the runtime whose source timestamps were moved. Unit tests cover byte/permission rejection, idle/busy restart, old-process/new-unit mismatch, and rejection of missing or timestamp-validated bytecode.
+
+## Switch the next job child
+
+Once, during an idle window, install and restart a prepared base that includes
+this selector using the procedure above. Verify its build with `service status`.
+Keep `RUNTIME_ROOT` set to that **parent** path throughout. Prepare the patch
+separately and set `PATCH_ROOT` to its exact absolute sibling path. As the owner
+of both installations and the releases directory, run the first two commands.
+Use the last command to roll back to the base, or activate a previous patch.
+
+```bash
+base_python="$RUNTIME_ROOT/.venv/bin/python"
+"$base_python" -I -B -m orca_auto.core.child_runtime activate "$PATCH_ROOT"
+"$base_python" -I -B -m orca_auto.core.child_runtime status
+"$base_python" -I -B -m orca_auto.core.child_runtime reset
+```
+
+Keep releases and `runs_root` in disjoint trees. Protect the releases directory
+and its ancestors from job writers, disable group and other writes on releases,
+and give the service read and traversal access. Use a local filesystem supporting
+directory flock and atomic rename. The owner publishes a read-only
+`.<base-directory>.worker-child/selection.json` beside the installations. Never edit or
+delete it. Absence initially selects the base. Reset publishes an explicit base
+selection and can replace a damaged selector. All workers sharing a base share
+its selection, including after restart.
+
+Only trusted stable X.Y.Z wheels with matching X.Y and explicit
+`orca-auto-worker-child-v1` support qualify. The protocol covers argv, admission
+handoff, cancellation, exit codes and shared state including reporting and
+recovery. Validate compatibility before deployment. Verification runs installed
+code in an isolated probe and hashes the runtime inventory before admission,
+adding launch latency. Receipts are unsigned. Retain every in-use installation
+and Python prefix unchanged through reporting and for rollback.
+
+Activation waits for a launch already in progress. Later launches, including
+pending and requeued work, use the selected build. Existing children keep their
+interpreter. Check the parent log for queue ID, build and path. Selector status
+shows the next choice. Service freshness still describes the parent.
+An invalid selection pauses new claims until repaired. Check status and reset
+or reactivate a verified build. Parent logic, submission, terminal replay,
+configuration, systemd and incompatible upgrades still need idle maintenance.

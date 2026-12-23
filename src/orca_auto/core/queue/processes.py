@@ -42,14 +42,21 @@ def worker_shutdown_budget_seconds(max_concurrent: int) -> float:
     )
 
 
+class ExecutableStartError(OSError):
+    """Popen could not execute the requested program."""
+
+
 def start_background_process(
     command: Sequence[str],
     *,
     log_path: str | Path | None = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.Popen[str]:
+    options: dict[str, Any] = {} if env is None else {"env": env}
     if log_path is None:
         return subprocess.Popen(
             list(command),
+            **options,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             stdin=subprocess.DEVNULL,
@@ -65,14 +72,20 @@ def start_background_process(
         label="background worker log",
         append=True,
     ) as log_handle:
-        return subprocess.Popen(
-            list(command),
-            stdout=log_handle,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            start_new_session=True,
-            text=True,
-        )
+        try:
+            return subprocess.Popen(
+                list(command),
+                **options,
+                stdout=log_handle,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+                text=True,
+            )
+        except OSError as exc:
+            if exc.filename != command[0]:
+                raise
+            raise ExecutableStartError(exc.errno, exc.strerror, exc.filename) from exc
 
 
 class ManagedProcess(Protocol):
@@ -311,6 +324,7 @@ __all__ = [
     "KILL_TIMEOUT_SECONDS",
     "SHUTDOWN_MARGIN_SECONDS",
     "SHUTDOWN_POLL_LATENCY_SECONDS",
+    "ExecutableStartError",
     "ManagedProcess",
     "ProcessCleanupError",
     "install_shutdown_signal_handlers",

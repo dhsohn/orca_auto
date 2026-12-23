@@ -11,6 +11,8 @@ For formal runtime guarantees, refer to [Public Contracts (PUBLIC_CONTRACTS.md)]
 
 `queue list`, `queue list clear`, `queue cancel`, `index prune`/`rebuild` and `scratch list`/`clear` read one config (`--config`, then `ORCA_AUTO_CONFIG`, then `~/orca_auto/config/orca_auto.yaml`), load it once and need an existing `runs_root`. A missing config, a config that does not load, a missing or invalid `runs_root` and a `runs_root` that is not a directory print the same `error:` line in each of them (for example `runs_root does not exist: PATH`) and exit 1 without creating anything. `queue worker` finds its config the same way.
 
+For the prepared parent’s next child build and rollback, use `python -I -B -m orca_auto.core.child_runtime` as described in [Prepared runtimes](RUNTIME.md).
+
 ### `orca_auto init`
 Creates or updates the shared configuration file (`orca_auto.yaml`).
 ```bash

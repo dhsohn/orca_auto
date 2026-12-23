@@ -24,6 +24,17 @@ ORCA_auto operates on Linux and WSL2 with Python 3.11+ and systemd supervision, 
 | `scratch list` | Lists RAM-scratch workspaces under `orca.runtime.scratch_root` and whether any non-live workspace blocks new scratch launches. Exits 0 even when blockers exist; supports `--json`. |
 | `scratch clear NAME` / `--all-stale` | Removes non-live (`stale`, `unverifiable`, `invalid-manifest`) scratch workspaces. Live workspaces are refused; exits 1 when a target was refused, while `--all-stale` with nothing to remove exits 0. Publication temp files of the durable generation are cleaned only when the manifest was valid and the generation lies under `runs_root`; otherwise the path is left alone and named in `durable_note`. |
 
+### Prepared child runtime
+
+From the [prepared base](RUNTIME.md), `python -I -B -m orca_auto.core.child_runtime`
+accepts `activate PATH`, `status` and `reset` to select, verify or restore the next
+child build. Success exits 0 with JSON fields `base_root`, `base_build`,
+`runtime_root`, `build_id`, `version`, `protocol` and `receipt_sha256`. Refusal exits
+1 and usage errors exit 2. Only verified siblings matching X.Y and the child
+protocol qualify. Invalid selection blocks new launches before reservation and
+claim. Running children retain their build through reporting. Parent identity
+and service freshness stay unchanged ([ADR 0024](adr/0024-prepared-child-runtime.md)).
+
 ### JSON output and exit codes
 - Every `--json` document carries `ok`, `true` exactly when the command exits 0. A failed command prints `{"ok": false, "error": "<message>"}` on stdout and still writes the `error:` line to stderr.
 - Exit code 0 means success or nothing to do; 1 means the command was refused, failed or was invalid; 2 is an argparse usage error. Raw exit codes of `sudo`/`systemctl` are never passed through.

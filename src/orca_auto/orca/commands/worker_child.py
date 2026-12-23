@@ -7,6 +7,9 @@ import argparse
 from ..cli_logging import configure_logging
 from ..worker_execution import WORKER_JOB_MODULE, run_worker_child_job
 
+# Bump when the claim, handoff, exit or persistence contract becomes incompatible.
+CHILD_PROTOCOL = "orca-auto-worker-child-v1"
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=f"python -m {WORKER_JOB_MODULE}")
