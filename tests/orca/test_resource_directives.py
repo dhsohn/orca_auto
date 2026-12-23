@@ -138,7 +138,13 @@ def test_resource_readers_use_maximum() -> None:
 
 @pytest.mark.parametrize(
     ("line", "value"),
-    [("%maxcore 512", 512), ("% maxcore 512", 512), ("%maxcore 512 # MB", 512)],
+    [
+        ("%maxcore 512", 512),
+        ("% maxcore 512", 512),
+        ("%maxcore 512 # MB", 512),
+        ("%MaxCore # per core # 512; # MB", 512),
+        ("%maxcore 512#MB", 512),
+    ],
 )
 def test_maxcore_value_is_read_only_after_whitespace(line: str, value: int) -> None:
     assert read_maxcore([line]) == value
@@ -292,7 +298,21 @@ def test_prepare_submission_resource_request_rejects_a_lone_bare_maxcore(tmp_pat
 
 
 @pytest.mark.parametrize(
-    "line", ["%maxcore", "% maxcore", "%maxcore =512", "%maxcore-5", "%maxcore abc"]
+    "line",
+    [
+        "%maxcore",
+        "% maxcore",
+        "%maxcore =512",
+        "%maxcore-5",
+        "%maxcore abc",
+        "%maxcore 4GB",
+        "%maxcore 4 GB",
+        "%maxcore 4_096",
+        "%maxcore 1e4",
+        "%maxcore 4.5",
+        "%maxcore 0",
+        "% maxcore 4 # note # GB",
+    ],
 )
 def test_prepare_submission_resource_request_rejects_a_maxcore_without_a_value(
     tmp_path: Path, line: str

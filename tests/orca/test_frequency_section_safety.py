@@ -314,3 +314,37 @@ def test_scaling_prose_without_the_unit_leaves_the_section_intact(tmp_path: Path
     assert science["status"] == "verified"
     assert science["stationary_point"] == "minimum"
     assert observation["handoff"]["status"] == "ready"
+
+
+@pytest.mark.parametrize("case", ["water_opt_freq", "nh3_ts_irc"])
+@pytest.mark.parametrize("damage", ["gap", "duplicate", "unreadable"])
+def test_damaged_numbered_table_blocks_handoff(tmp_path: Path, case: str, damage: str) -> None:
+    # Perturb a copy of only the final table. Leave any earlier Hessian intact.
+    fixtures = Path(__file__).parents[1] / "fixtures" / "orca_6_1_1"
+    inp = (fixtures / f"{case}.inp").read_bytes()
+    raw = (fixtures / f"{case}.out").read_bytes()
+    prefix, header, tail = raw.rpartition(b"VIBRATIONAL FREQUENCIES")
+    row = next(line for line in tail.splitlines(keepends=True) if line.strip().startswith(b"7:"))
+    replacement = {"gap": b"", "duplicate": row + row, "unreadable": b"7: [missing]\n"}[damage]
+    out = prefix + header + tail.replace(row, replacement, 1)
+    observation = build_test_observation(tmp_path, inp, out, status="failed")
+    analysis = analyze_output(tmp_path / "job.out", detect_completion_mode(tmp_path / "job.inp"))
+    assert analysis.status == AnalyzerStatus.INCOMPLETE
+    assert analysis.reason == "frequency_evidence_missing"
+    assert scan_frequency_sections(iter_output_lines(out.decode())).analysis is None
+    science = observation["payload"]["data"]["results"]["science"]
+    assert science["stationary_point"] == "unverified"
+    assert science["imaginary_frequency_count"] is None
+    assert observation["handoff"]["status"] == "blocked"
+
+
+@pytest.mark.parametrize(
+    "rows",
+    ["6: -110.0 cm**-1\n7: 100.0 cm**-1\n", "-110.0 cm**-1\n100.0 cm**-1\n"],
+)
+def test_new_table_resets_indices_and_displacements(rows: str) -> None:
+    stale = _HEADER + _GOOD + "NORMAL MODES\n 0 1\n 0 0.7 0.8\n"
+    analysis = scan_frequency_sections(iter_output_lines(stale + _HEADER + rows)).analysis
+    assert analysis is not None
+    assert analysis.frequencies == (-110.0, 100.0)
+    assert not analysis.mode_matrix

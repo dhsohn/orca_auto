@@ -28,6 +28,8 @@ class TerminalReplayWorkItem:
     run_id: str | None = None
     state_prepared: bool = False
     observed_state: StateGenerationFingerprint | None = None
+    queue_generation: str = ""
+    claimed_generation: str = ""
 
 
 @dataclass

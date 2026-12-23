@@ -24,6 +24,7 @@ from orca_auto.core.runtime_bundle import (
     content_sha256,
     runtime_build_id,
     runtime_inventory,
+    validate_releases_root,
     verify_runtime_bundle,
 )
 from orca_auto.systemd_plan import SYSTEMD_UNIT_NAMES
@@ -67,6 +68,13 @@ def _run(python: Path, *arguments: str, cwd: Path) -> None:
         )
 
 
+def _prepare_releases_root(path: Path) -> Path:
+    path = path.expanduser()
+    path.mkdir(mode=0o755, parents=True, exist_ok=True)
+    validate_releases_root(path, os.geteuid())
+    return path.resolve(strict=True)
+
+
 def prepare_runtime(*, wheels: list[Path], releases_root: Path, templates: Path) -> Path:
     wheels = [path.resolve(strict=True) for path in wheels]
     identities = sorted((_wheel_identity(path) for path in wheels), key=lambda item: item["name"])
@@ -89,8 +97,7 @@ def prepare_runtime(*, wheels: list[Path], releases_root: Path, templates: Path)
         "bytecode": _BYTECODE_INVALIDATION,
     }
     build_id = runtime_build_id(identity)
-    releases_root = releases_root.expanduser().resolve()
-    releases_root.mkdir(parents=True, exist_ok=True)
+    releases_root = _prepare_releases_root(releases_root)
     root = releases_root / f"{version}-{build_id[:16]}"
     if root.exists():
         manifest = verify_runtime_bundle(root)

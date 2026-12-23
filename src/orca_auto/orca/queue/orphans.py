@@ -21,11 +21,12 @@ from orca_auto.core.utils.process_tracking import run_lock_is_held
 from ..job_locations import payload_matches_queue_generation
 from ..state_reading import load_state
 from ..statuses import RunStatus
-from .entries import is_orca_queue_entry, queue_entry_reaction_dir
+from .entries import is_orca_queue_entry, queue_entry_generation_token, queue_entry_reaction_dir
 from .terminal_marker import (
     terminal_replay_marker_from_entry,
     terminal_replay_metadata_update_fn,
 )
+from .terminal_state import generation_terminal_state
 
 logger = logging.getLogger(__name__)
 
@@ -297,6 +298,30 @@ def _reconcile_entry(
     ):
         state = None
     run_status = str(state.get("status", "")).strip().lower() if state else ""
+
+    # The worker as well as its child may have died between generation and
+    # root writes. Do not requeue a committed result. This queue-locked read
+    # only directs replay, which verifies the evidence again under run.lock.
+    if (
+        state is not None
+        and loaded_state is not None
+        and run_status == RunStatus.RUNNING.value
+        and (generation := loaded_state.get("queue_generation"))
+        and generation == queue_entry_generation_token(entry)
+    ):
+        try:
+            committed = generation_terminal_state(
+                reaction_dir,
+                loaded_state,
+                queue_id=entry.queue_id,
+                queue_generation=generation,
+            )
+        except RuntimeError:
+            logger.exception("Cannot verify orphaned execution evidence: %s", queue_id)
+            return None
+        if committed is not None:
+            state = dict(committed)
+            run_status = str(state["status"])
 
     if state is not None and run_status == RunStatus.COMPLETED.value:
         updated = _apply_state_terminal(

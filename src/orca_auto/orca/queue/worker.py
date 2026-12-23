@@ -22,6 +22,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from orca_auto.core import child_runtime
 from orca_auto.core.admission import (
     AdmissionSlot,
     SlotOwnership,
@@ -44,6 +45,7 @@ from orca_auto.core.admission.records import (
 )
 from orca_auto.core.queue.deferral import queue_entry_admission_deferral_reason
 from orca_auto.core.queue.processes import (
+    ExecutableStartError,
     ManagedProcess,
     start_background_process,
     terminate_process_group,
@@ -60,6 +62,7 @@ from orca_auto.core.queue.worker.pid_file import (
     worker_pid_file_path,
     write_worker_pid_file,
 )
+from orca_auto.core.runtime_bundle import validate_releases_root
 from orca_auto.core.statuses import STATUS_PENDING, STATUS_RUNNING
 from orca_auto.core.utils.lock import file_lock
 from orca_auto.orca.execution_binding import retire_snapshot_intent_for_row
@@ -79,12 +82,13 @@ from .adapter import (
     requeue_running_entry,
     worker_log_path,
 )
-from .entries import queue_entry_reaction_dir
+from .entries import queue_entry_generation_token, queue_entry_reaction_dir
 from .job_records import upsert_row_job_record
 from .models import OrcaRunningJob, OrcaWorkerReplayState, TerminalReplayWorkItem
 from .notifications import notify_queued_jobs
 from .orphans import reconcile_orphaned_running_entries
 from .terminal_marker import terminal_status_from_run_state
+from .terminal_state import generation_terminal_state
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +142,25 @@ def _child_run_concluded(job: OrcaRunningJob) -> bool:
     expected_job_id = (job.task_id or "").strip() or current.task_id or None
     if not state or not payload_matches_expected_job_id(state, expected_job_id):
         return False
+    if (
+        state.get("status") == STATUS_RUNNING
+        and (generation := state.get("queue_generation"))
+        and generation == queue_entry_generation_token(current)
+    ):
+        # A root refresh can fail after the terminal execution was committed.
+        # Hand ambiguous evidence to the locked finalizer, never to a requeue.
+        try:
+            committed = generation_terminal_state(
+                Path(reaction_dir).resolve(),
+                state,
+                queue_id=job.queue_id,
+                queue_generation=generation,
+            )
+        except RuntimeError:
+            logger.exception("Cannot verify execution evidence at shutdown: %s", job.queue_id)
+            return True
+        if committed is not None:
+            state = committed
     # Crash recovery closes the previous attempt's root state as failed
     # ``crashed_recovery`` before this child runs, and a resumed run clears its
     # final result before setting it running (ADR 0009); neither is this
@@ -175,6 +198,11 @@ class OrcaQueueWorker(QueueWorkerLoop):
         self.cfg = cfg
         self.config_path = str(config_path or "").strip()
         self.queue_root = roots.queue_root(cfg)
+        self._base_runtime = child_runtime.installed_base()
+        if self._base_runtime is not None:
+            validate_releases_root(self._base_runtime.parent, self._base_runtime.stat().st_uid)
+        self._launch_stack = contextlib.ExitStack()
+        self._child_runtime: child_runtime.ChildRuntime | None = None
         self.admission_root = admission_dir(cfg.runtime.allowed_root)
         # Dead-owner slots this worker may recover or drop: those whose work
         # directory lies inside its own runs root. Other records in a store it
@@ -452,7 +480,12 @@ class OrcaQueueWorker(QueueWorkerLoop):
     def _begin_fill_pass(self) -> None:
         self._fill_pass_repaired = False
 
+    def _finish_launch(self) -> None:
+        self._child_runtime = None
+        self._launch_stack.close()
+
     def _end_fill_pass(self) -> None:
+        self._finish_launch()
         self._fill_pass_repaired = False
 
     def _admit_next(self) -> tuple[ReserveStatus, ReservedQueueEntry | None]:
@@ -544,6 +577,16 @@ class OrcaQueueWorker(QueueWorkerLoop):
                             }
                         continue
                 if admission_token is None:
+                    if self._base_runtime is not None:
+                        try:
+                            self._child_runtime = self._launch_stack.enter_context(
+                                child_runtime.for_launch(self._base_runtime, self.queue_root)
+                            )
+                        except child_runtime.PublicationBusy:
+                            return "blocked", None
+                        except Exception:
+                            logger.exception("Queue admission paused: invalid child runtime")
+                            return "blocked", None
                     admission_token = _try_reserve_admission_slot(
                         self.admission_root, self.max_concurrent, owned=self._owns_slot
                     )
@@ -635,17 +678,20 @@ class OrcaQueueWorker(QueueWorkerLoop):
                 OSError(f"snapshot intent finalization failed: {exc}"),
             )
             return False
-        return self._start_job(
-            reserved.queue_root,
-            reserved.entry,
-            admission_token=reserved.admission_token,
-        )
+        try:
+            return self._start_job(
+                reserved.queue_root,
+                reserved.entry,
+                admission_token=reserved.admission_token,
+            )
+        finally:
+            self._finish_launch()
 
     def _return_reserved(self, reserved: ReservedQueueEntry) -> None:
         """Hand a claimed row back to the queue, then release its slot.
 
-        Shutdown was requested while the row was admitted, so its child never
-        starts. The requeue is fenced on the claimed generation and honors a
+        Shutdown or a prepared interpreter launch failure prevented startup.
+        The requeue is fenced on the claimed generation and honors a
         cancel requested meanwhile; the slot is released even when the requeue
         fails, which leaves the row to orphan reconciliation at the next start.
         """
@@ -653,18 +699,18 @@ class OrcaQueueWorker(QueueWorkerLoop):
         try:
             if requeue_running_entry(reserved.queue_root, entry.queue_id, expected_entry=entry):
                 logger.info(
-                    "Returned ORCA job %s to the queue: shutdown requested before it started",
+                    "Returned ORCA job %s to the queue: launch interrupted before it started",
                     entry.queue_id,
                 )
             else:
                 logger.warning(
-                    "ORCA job %s claimed during shutdown was no longer running unstarted; "
+                    "ORCA job %s claimed before launch was no longer running unstarted; "
                     "left for reconciliation",
                     entry.queue_id,
                 )
         except Exception:
             logger.exception(
-                "Failed to return ORCA job %s claimed during shutdown; "
+                "Failed to return ORCA job %s claimed before launch; "
                 "orphan reconciliation will requeue it",
                 entry.queue_id,
             )
@@ -680,14 +726,26 @@ class OrcaQueueWorker(QueueWorkerLoop):
     ) -> ManagedProcess:
         """Spawn the detached ORCA child for *entry*; tests substitute this seam."""
         log_path = str(worker_log_path(queue_root, entry.queue_id))
+        runtime = self._child_runtime
+        if self._base_runtime is not None and runtime is None:
+            raise RuntimeError("missing verified child runtime at launch")
+        if runtime is not None:
+            logger.info(
+                "Launching ORCA job %s with child build %s at %s",
+                entry.queue_id,
+                runtime.build,
+                runtime.root,
+            )
         return start_background_process(
             build_worker_child_command(
+                python=runtime.python if runtime else None,
                 config_path=self.config_path,
                 queue_root=queue_root,
                 queue_id=entry.queue_id,
                 admission_token=admission_token,
             ),
             log_path=log_path,
+            env=runtime.environment() if runtime else None,
         )
 
     def _start_job(self, queue_root: Path, entry: QueueEntry, *, admission_token: str) -> bool:
@@ -698,6 +756,10 @@ class OrcaQueueWorker(QueueWorkerLoop):
                 admission_token=admission_token,
             )
         except OSError as exc:
+            if self._child_runtime is not None and isinstance(exc, ExecutableStartError):
+                logger.exception("Prepared child could not start, returning %s", entry.queue_id)
+                self._return_reserved(ReservedQueueEntry(queue_root, entry, admission_token))
+                return False
             self._handle_worker_start_error(queue_root, entry, admission_token, exc)
             return False
         except Exception as exc:  # noqa: BLE001

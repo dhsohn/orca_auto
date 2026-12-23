@@ -27,11 +27,20 @@ def test_select_latest_inp_prefers_base_input(tmp_path: Path) -> None:
     assert select_latest_inp(tmp_path).name == "rxn.inp"
 
 
+def test_select_latest_inp_breaks_timestamp_ties_alphabetically(tmp_path: Path) -> None:
+    for name in ("Z.inp", "a.inp"):
+        candidate = tmp_path / name
+        candidate.write_text("! SP\n", encoding="utf-8")
+        os.utime(candidate, ns=(1_000_000_000, 1_000_000_000))
+
+    assert select_latest_inp(tmp_path).name == "a.inp"
+
+
 def test_select_latest_inp_warns_when_multiple_base_inputs_exist(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    older = tmp_path / "b.inp"
-    newer = tmp_path / "a.inp"
+    older = tmp_path / "a.inp"
+    newer = tmp_path / "b.inp"
     older.write_text("! Opt\n", encoding="utf-8")
     newer.write_text("! Opt\n", encoding="utf-8")
     os.utime(older, ns=(1_000_000_000, 1_000_000_000))
@@ -40,9 +49,7 @@ def test_select_latest_inp_warns_when_multiple_base_inputs_exist(
     with caplog.at_level(logging.WARNING, logger="orca_auto.orca.submission"):
         selected = select_latest_inp(tmp_path)
 
-    # `a.inp` is the newer file here: stamped against the name order so the
-    # assertion cannot pass on the alphabetical tie-break alone.
-    assert selected.name == "a.inp"
+    assert selected.name == "b.inp"
     assert "Multiple ORCA .inp candidates" in caplog.text
 
 

@@ -294,7 +294,16 @@ def test_orca_execution_snapshot_rejects_same_stem_hessian_for_frequency(tmp_pat
 
 @pytest.mark.parametrize(
     "dependency_name",
-    ["h2.out", "h2.gbw", "job_state.json", "execution_provenance.json", "orca_auto_moinp_seed.gbw"],
+    [
+        "h2.out",
+        "h2.gbw",
+        "job_state.json",
+        "machine.json",
+        "job_report.html",
+        "si_block.md",
+        "execution_provenance.json",
+        "orca_auto_moinp_seed.gbw",
+    ],
 )
 def test_orca_execution_snapshot_rejects_generation_runtime_name_collisions(
     tmp_path: Path,
@@ -1645,14 +1654,24 @@ def test_scan_orca_file_references_rejects_unrecognized_file_values(directive: s
         )
 
 
-def test_scan_orca_file_references_binds_neb_product_xyzfile() -> None:
-    lines = ["! HF STO-3G NEB-CI", "%neb", '  Product_XYZFile "product.xyz"', "end"]
+@pytest.mark.parametrize(
+    ("keyword", "kind"),
+    [
+        ("Product_XYZFile", "neb_geometry"),
+        ("NEB_End_XYZFile", "neb_geometry"),
+        ("NEB_TS_XYZFile", "neb_geometry"),
+        ("NEB_Restart_XYZFile", "auxiliary"),
+        ("Restart_ALLXYZFile", "auxiliary"),
+    ],
+)
+def test_neb_xyz_keywords_distinguish_single_geometries_from_restart_paths(
+    keyword: str, kind: str
+) -> None:
+    lines = ["! HF STO-3G NEB-CI", "%neb", f'  {keyword} = "path.xyz"', "end"]
 
     references = input_references.scan_orca_file_references(lines)
 
-    assert [(reference.kind, reference.value) for reference in references] == [
-        ("auxiliary", "product.xyz")
-    ]
+    assert [(reference.kind, reference.value) for reference in references] == [(kind, "path.xyz")]
 
 
 @pytest.mark.parametrize("value", ['"ts.pdb"', "ts.pdb"])
@@ -2246,7 +2265,9 @@ def test_orca_execution_snapshot_rejects_xyzfile_geometry_above_atom_cap(
         )
 
 
-@pytest.mark.parametrize("neb_key", ["Product", "TS"])
+@pytest.mark.parametrize(
+    "neb_key", ["Product", "TS", "Product_XYZFile", "NEB_End_XYZFile", "NEB_TS_XYZFile"]
+)
 def test_orca_execution_snapshot_rejects_neb_geometry_above_atom_cap(
     tmp_path: Path,
     neb_key: str,

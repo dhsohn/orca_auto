@@ -36,6 +36,9 @@ MOINP_RE = re.compile(r"^\s*%moinp\b", re.IGNORECASE)
 MAX_ORCA_INPUT_REFERENCES = 128
 
 _NEB_FILE_REFERENCE_KEYS = frozenset({"product", "ts"})
+# These explicit spellings identify one geometry even without block context.
+# Multi-image restart paths remain auxiliary files.
+_NEB_XYZ_FILE_KEYS = frozenset({"neb_end_xyzfile", "neb_ts_xyzfile", "product_xyzfile"})
 _SIMPLE_FILE_REFERENCE_KEYS = frozenset({"%moinp", "%pointcharges"})
 _BLOCK_FILE_REFERENCE_KEYS = frozenset(
     {
@@ -56,10 +59,7 @@ _BLOCK_FILE_REFERENCE_KEYS = frozenset(
         "iscishess",
         "iscishessian",
         "moinp",
-        "neb_end_xyzfile",
         "neb_restart_xyzfile",
-        "neb_ts_xyzfile",
-        "product_xyzfile",
         "restart_allxyzfile",
         "rrhessianname",
         "rrhessname",
@@ -374,7 +374,7 @@ def _classify_token(
         return keyword, "auxiliary"
     if word in _BLOCK_FILE_REFERENCE_KEYS:
         return keyword, "auxiliary"
-    if token_index in neb_keyword_indices:
+    if token_index in neb_keyword_indices or word in _NEB_XYZ_FILE_KEYS:
         return keyword, "neb_geometry"
     return keyword, None
 

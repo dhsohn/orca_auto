@@ -20,8 +20,10 @@ from .input_syntax import (
     render_orca_input,
 )
 
-# A %maxcore directive; group 1 is its value when a number follows.
-MAXCORE_RE = re.compile(r"^\s*%maxcore\b(?:\s+(\d+))?", re.IGNORECASE)
+# Match the directive even when malformed so it still counts for duplicates.
+# After comment removal, only a complete integer MB value (optionally
+# terminated by a semicolon) may drive admission, never a prefix such as 4 in 4GB.
+MAXCORE_RE = re.compile(r"^\s*%maxcore\b(?:\s+([0-9]+)(?:\s*;)?\s*$)?", re.IGNORECASE)
 # ORCA block syntax accepts an optional "=" between key and value ("nprocs = 16").
 NPROCS_RE = re.compile(r"\bnprocs(?:\s*=\s*|\s+)(\d+)\b", re.IGNORECASE)
 # ORCA route-line shorthand "! PALn" (PAL2..PAL8) requests n parallel processes.
@@ -163,7 +165,7 @@ def prepare_submission_resource_request(
     # A missing %maxcore gets the configured value; a present one without a
     # readable value is refused, since replacing it would guess its intent and
     # keeping it beside an injected one leaves ORCA two directives.
-    if any(match.group(1) is None for match in _maxcore_matches(parsed)):
+    if any(not _maxcore_match_value(match) for match in _maxcore_matches(parsed)):
         raise ValueError(f"ORCA input has a %maxcore directive without a value in MB: {inp_path}")
     actions: list[str] = []
 

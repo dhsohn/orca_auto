@@ -711,7 +711,8 @@ def _thermochemistry_block(
         "-----------------------",
         "VIBRATIONAL FREQUENCIES",
         "-----------------------",
-        "   0:         0.00 cm**-1",
+        # Excerpt of two consecutive modes from the table.
+        "   5:         0.00 cm**-1",
         f"   6:      {lowest_mode} cm**-1",
         "--------------------------",
         f"THERMOCHEMISTRY AT {temperature}K",

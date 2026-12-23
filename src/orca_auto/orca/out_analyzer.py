@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal, NotRequired, TypedDict
 
 from .completion_rules import CompletionMode
-from .frequencies import scan_frequency_sections
+from .frequencies import is_ts_refinement_banner, scan_frequency_sections
 from .output_status import (
     is_execution_output_line,
     optimization_convergence_line,
@@ -173,7 +173,7 @@ def _scan_line_for_markers(
     if neb_refinement_is_final is not None:
         if upper.strip() == "VIBRATIONAL FREQUENCIES":
             markers["neb_frequency_line"] = line_number
-        elif upper.strip(" *\t\r\n") == "THE TS OPTIMIZATION HAS CONVERGED":
+        elif is_ts_refinement_banner(upper):
             markers["neb_refinement_line"] = line_number
             if neb_refinement_is_final:
                 verdict = True
@@ -323,15 +323,10 @@ def analyze_output(
         return OutAnalysis(
             status=AnalyzerStatus.INCOMPLETE, reason="output_read_error", markers=markers
         )
-    frequency_seen = sections.seen
-    if (refinement := markers.get("neb_refinement_line")) is not None:
-        # An intermediate Hessian cannot characterize the final refined geometry.
-        final_optimization = max(refinement, markers["optimization_line"] or 0)
-        frequency_seen = markers.get("neb_frequency_line", 0) > final_optimization
-    if frequency_seen and sections.analysis is not None:
+    if sections.analysis is not None:
         markers["imaginary_frequency_count"] = sections.analysis.imaginary_count()
         markers["final_frequency_section"] = True
-    return _interpret_markers(markers, mode, frequency_seen=frequency_seen)
+    return _interpret_markers(markers, mode, frequency_seen=sections.seen)
 
 
 def apply_exit_code(analysis: OutAnalysis, return_code: int) -> OutAnalysis:

@@ -5,7 +5,9 @@ FREQUENCIES`` / ``NORMAL MODES`` / ``CARTESIAN COORDINATES`` blocks. A
 frequency or mode block that is followed by another ``FINAL SINGLE POINT
 ENERGY`` line belongs to an earlier geometry (the initial or a recalculated
 Hessian of an optimization) and is discarded, so only a frequency calculation
-at the final geometry is reported. The last frequency header decides: if it
+at the final geometry is reported. A converged NEB-TS refinement also
+supersedes an earlier Hessian, even without another energy line. The last
+frequency header decides: if it
 printed no supported value, or any line of it prints ``cm**-1`` without one
 (``NaN cm**-1``), no frequencies are reported rather than an earlier section or
 a truncated one. Summaries condense a mode into its dominant
@@ -31,7 +33,11 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
-from .output_status import is_execution_output_line, iter_output_lines
+from .output_status import (
+    is_execution_output_line,
+    iter_output_lines,
+    optimization_convergence_line,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +66,7 @@ FREQUENCY_VALUE_RE = re.compile(r"(?:^|[\s:])(-?\d+(?:\.\d+)?)\s*cm\*\*-1", re.I
 # more often than it holds supported values (``NaN cm**-1``, ``Inf cm**-1``)
 # invalidates the whole section instead of truncating it.
 _FREQUENCY_UNIT = "cm**-1"
+_MODE_INDEX_RE = re.compile(r"^(\d+)\s*:")
 # Unlike the parser's coordinate row: any symbol (DA, lower case), decimal xyz, nothing after z.
 _COORD_LINE_RE = re.compile(r"^\s*([A-Za-z]{1,2})\s+(-?\d+\.\d+)\s+(-?\d+\.\d+)\s+(-?\d+\.\d+)\s*$")
 
@@ -84,8 +91,8 @@ class FrequencySections:
     """Outcome of one pass over an output's ``VIBRATIONAL FREQUENCIES`` sections.
 
     ``analysis`` is the section (with its modes and geometry) that follows the
-    last final single point energy, or ``None``. ``seen`` is True when any
-    section header was read at all: with ``analysis`` None that means every
+    last final single point energy and NEB-TS refinement, or ``None``. ``seen``
+    records a section header since the last refinement. If analysis is absent, every
     section was superseded by a later final energy, or the last one printed
     no frequencies or an unsupported value, which is not the same as an
     output that never ran a frequency calculation.
@@ -103,6 +110,38 @@ def is_imaginary_frequency(frequency_cm: float) -> bool:
 def frequency_values(line: str) -> list[float]:
     """Wavenumbers printed on one output line; empty for any other line."""
     return [float(match.group(1)) for match in FREQUENCY_VALUE_RE.finditer(line)]
+
+
+def is_ts_refinement_banner(upper: str) -> bool:
+    """Match the complete NEB-TS refinement verdict on an uppercased execution line."""
+    return upper.strip(" *\t\r\n") == "THE TS OPTIMIZATION HAS CONVERGED"
+
+
+@dataclass
+class _Refinement:
+    """Track the NEB-TS geometry boundary shared by frequencies and thermochemistry."""
+
+    active: bool = False
+
+    def supersedes_hessian(self, upper: str) -> bool:
+        if is_ts_refinement_banner(upper):
+            self.active = True
+            return True
+        # A further optimization verdict after refinement supersedes its Hessian too.
+        return self.active and optimization_convergence_line(upper) is not None
+
+
+def final_hessian_text(energy_stage: str) -> str:
+    """Keep thermochemistry from the final Hessian after the last energy only."""
+    refinement = _Refinement()
+    start = 0
+    for match in re.finditer(r"[^\r\n]+", energy_stage):
+        line = match.group()
+        if is_execution_output_line(line):
+            upper = line.strip().upper()
+            if upper == _FREQ_HEADER or refinement.supersedes_hessian(upper):
+                start = match.end()
+    return energy_stage[start:]
 
 
 @dataclass(frozen=True)
@@ -150,6 +189,8 @@ def scan_frequency_sections(
     started = False
     current_freqs: list[float] = []
     current_invalid = False
+    previous_index: int | None = None
+    refinement = _Refinement()
     current_modes: dict[int, dict[int, float]] = {}
     current_cols: list[int] = []
     current_coords: list[tuple[str, float, float, float]] = []
@@ -180,10 +221,19 @@ def scan_frequency_sections(
             close_section()
             freqs = None
             modes = None
+            refinement.active = False
+            continue
+        if refinement.supersedes_hessian(upper):
+            close_section()
+            freqs = None
+            modes = None
+            seen = False
             continue
         if upper == _FREQ_HEADER:
             close_section()
             section, current_freqs, current_invalid = "freq", [], False
+            modes = None
+            previous_index = None
             seen = True
             continue
         if upper == _MODES_HEADER:
@@ -198,7 +248,25 @@ def scan_frequency_sections(
             continue
         if section == "freq":
             values = frequency_values(line)
-            if line.lower().count(_FREQUENCY_UNIT) > len(values):
+            if index := _MODE_INDEX_RE.match(stripped):
+                # Printed tables can start at a nonzero mode. Once numbered,
+                # a gap or duplicate would silently change the mode count.
+                try:
+                    number = int(index.group(1))
+                except ValueError:
+                    current_invalid = True
+                else:
+                    current_invalid = not values or (
+                        previous_index is not None and number != previous_index + 1
+                    )
+                    previous_index = number
+            elif values:
+                previous_index = None
+            if (
+                current_invalid
+                or line.lower().count(_FREQUENCY_UNIT) > len(values)
+                or not all(math.isfinite(value) for value in values)
+            ):
                 # The rest of the section is ignored until the next header.
                 current_invalid = True
                 close_section()

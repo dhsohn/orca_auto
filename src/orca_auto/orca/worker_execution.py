@@ -58,13 +58,14 @@ def build_worker_child_command(
     queue_root: str | Path,
     queue_id: str,
     admission_token: str | None = None,
+    python: Path | None = None,
 ) -> list[str]:
     """Argv for the child job process (``python -m orca_auto.orca.commands.worker_child``).
 
     The worker's isolation flags (``-I`` under an installed unit) are carried.
     """
     command = [
-        *python_interpreter_argv(),
+        *([str(python), "-I", "-B"] if python else python_interpreter_argv()),
         "-m",
         WORKER_JOB_MODULE,
         "--config",

@@ -28,6 +28,11 @@ from orca_auto.core.statuses import STATUS_CANCELLED, STATUS_COMPLETED, STATUS_F
 
 from ..config import AppConfig
 from ..execution_binding import orca_execution_provenance
+from ..recovery_rebind import (
+    RECOVERY_REBIND_CLAIM_METADATA_KEY,
+    RECOVERY_REBIND_COUNT_METADATA_KEY,
+    _validated_recovery_rebind_claim,
+)
 from ..state_reading import get_run_id_from_state
 from . import job_records, notifications
 from .adapter import (
@@ -39,7 +44,12 @@ from .adapter import (
     update_metadata,
     update_terminal,
 )
-from .entries import TERMINAL_REPLAY_METADATA_KEY, queue_entry_metadata, queue_entry_reaction_dir
+from .entries import (
+    TERMINAL_REPLAY_METADATA_KEY,
+    queue_entry_generation_token,
+    queue_entry_metadata,
+    queue_entry_reaction_dir,
+)
 from .models import TerminalReplayWorkItem
 from .terminal_marker import (
     TerminalGenerationVerdict,
@@ -48,7 +58,11 @@ from .terminal_marker import (
     terminal_generation_verdict,
     terminal_replay_marker_from_entry,
 )
-from .terminal_state import record_cancelled_run_state, record_failed_run_state
+from .terminal_state import (
+    confirm_completed_run_state,
+    record_cancelled_run_state,
+    record_failed_run_state,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +135,29 @@ def mark_terminal_row(
     return bool(marked)
 
 
+def _claimed_generation(entry: QueueEntry) -> str:
+    """Reconstruct the original row digest while its replacement is only reserved."""
+    metadata = queue_entry_metadata(entry)
+    snapshot = metadata.get("execution_snapshot")
+    if not isinstance(snapshot, dict) or not metadata.get(RECOVERY_REBIND_CLAIM_METADATA_KEY):
+        return ""
+    try:
+        count, claim = _validated_recovery_rebind_claim(metadata, snapshot)
+    except ValueError:
+        return ""
+    if claim is None:
+        return ""
+    # The first reservation adds both keys. Subsequent reservations replace
+    # a counter and the null claim left by successful publication.
+    if count == 1:
+        del metadata[RECOVERY_REBIND_COUNT_METADATA_KEY]
+        del metadata[RECOVERY_REBIND_CLAIM_METADATA_KEY]
+    else:
+        metadata[RECOVERY_REBIND_COUNT_METADATA_KEY] = count - 1
+        metadata[RECOVERY_REBIND_CLAIM_METADATA_KEY] = None
+    return queue_entry_generation_token(replace(entry, metadata=metadata))
+
+
 def new_work_item(
     queue_root: Path,
     entry: QueueEntry,
@@ -161,6 +198,8 @@ def new_work_item(
         execution_provenance=execution_provenance,
         recorded_run_id=str(metadata.get("run_id") or "").strip(),
         observed_state=observed_state,
+        queue_generation=queue_entry_generation_token(entry),
+        claimed_generation=_claimed_generation(entry),
     )
 
 
@@ -233,11 +272,7 @@ def prepare(item: TerminalReplayWorkItem) -> TerminalReplayWorkItem:
     if item.observed_status == STATUS_COMPLETED:
         # Exit code zero alone is not an execution result. Resolve the actual
         # outcome and run identity before the parent returns execution capacity.
-        current = load_state_generation_fingerprint(reaction_dir)
-        if not current.readable or current.job_id != item.task_id or not current.terminal_status:
-            raise RuntimeError("terminal run state is not ready for the completed queue entry")
-        run_id = current.run_id or None
-        terminal_status = current.terminal_status
+        run_id, terminal_status = confirm_completed_run_state(reaction_dir, item)
     elif item.observed_status == STATUS_FAILED:
         run_id, terminal_status = record_failed_run_state(
             reaction_dir,
@@ -246,6 +281,7 @@ def prepare(item: TerminalReplayWorkItem) -> TerminalReplayWorkItem:
             reason=item.error,
             observed_state=item.observed_state,
             execution_provenance=item.execution_provenance,
+            replay=item,
         )
     elif item.observed_status == STATUS_CANCELLED:
         run_id, terminal_status = record_cancelled_run_state(
@@ -254,6 +290,7 @@ def prepare(item: TerminalReplayWorkItem) -> TerminalReplayWorkItem:
             selected_inp=item.selected_inp,
             observed_state=item.observed_state,
             execution_provenance=item.execution_provenance,
+            replay=item,
         )
     resolved_status = (
         terminal_status
@@ -274,6 +311,7 @@ def bind_row(item: TerminalReplayWorkItem) -> TerminalReplayWorkItem:
             item.queue_root,
             item.queue_id,
             item.resolved_status,
+            error="" if item.resolved_status == STATUS_COMPLETED else None,
             run_id=item.run_id,
             expected_task_id=item.task_id,
         )
