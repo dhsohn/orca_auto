@@ -158,17 +158,7 @@ def _regular_file_sha256_at(
             digest.update(chunk)
             size += len(chunk)
         after = os.fstat(descriptor)
-        if (
-            before.st_dev,
-            before.st_ino,
-            before.st_size,
-            before.st_mtime_ns,
-        ) != (
-            after.st_dev,
-            after.st_ino,
-            after.st_size,
-            after.st_mtime_ns,
-        ) or size != after.st_size:
+        if stable_fs.file_version(before) != stable_fs.file_version(after) or size != after.st_size:
             raise EngineScratchError(f"engine durable artifact changed while read: {display_path}")
         return digest.hexdigest(), size
     finally:

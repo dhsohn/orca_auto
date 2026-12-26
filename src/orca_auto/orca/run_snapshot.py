@@ -15,7 +15,7 @@ from orca_auto.core.paths import (
     should_exclude_from_production_runs_scan,
 )
 from orca_auto.core.utils.json_artifacts import read_json_artifact
-from orca_auto.core.utils.stable_fs import StableFsError, open_pinned_directory
+from orca_auto.core.utils.stable_fs import StableFsError, file_version, open_pinned_directory
 
 from .job_locations import list_job_location_records, resolve_record_job_dir
 from .state_reading import CorruptRunStateError, state_from_normalized_payload
@@ -60,15 +60,6 @@ def _directory_identity(path: Path) -> tuple[int, int] | None:
     return path_stat.st_dev, path_stat.st_ino
 
 
-def _state_file_identity(path_stat: os.stat_result) -> StateFileIdentity:
-    return (
-        path_stat.st_dev,
-        path_stat.st_ino,
-        path_stat.st_size,
-        path_stat.st_mtime_ns,
-    )
-
-
 def state_publication_identity(
     payload: Mapping[str, Any],
 ) -> tuple[str, str]:
@@ -97,9 +88,9 @@ def load_pinned_state(
     )
     if read.kind != "valid" or not isinstance(read.value, dict) or read.status is None:
         return None
-    opened_identity = _state_file_identity(read.status)
+    opened_identity = file_version(read.status)
     try:
-        current_identity = _state_file_identity(
+        current_identity = file_version(
             os.stat(RUN_STATE_FILE, dir_fd=directory_fd, follow_symlinks=False)
         )
     except OSError:
@@ -143,16 +134,17 @@ def _snapshot_directory_is_still_production_visible(
         or (path_stat.st_dev, path_stat.st_ino) != opened_identity
     ):
         return False
-    return not (
-        should_exclude_from_production_runs_scan(reaction_dir, allowed_root)
-        or should_exclude_from_production_runs_scan(
-            reaction_dir / RUN_STATE_FILE,
-            allowed_root,
-        )
-        or (
-            original_run_dir is not None
-            and should_exclude_from_production_runs_scan(original_run_dir, allowed_root)
-        )
+    return _snapshot_paths_visible(reaction_dir, allowed_root, original_run_dir)
+
+
+def _snapshot_paths_visible(
+    reaction_dir: Path, allowed_root: Path, original_run_dir: Path | None
+) -> bool:
+    """Check both indexed and current paths, including the state file itself."""
+    return not any(
+        should_exclude_from_production_runs_scan(path, allowed_root)
+        for path in (reaction_dir, reaction_dir / RUN_STATE_FILE, original_run_dir)
+        if path is not None
     )
 
 
@@ -194,6 +186,16 @@ def _candidate_snapshot_dirs(
     candidates: list[tuple[Path, Path | None, tuple[int, int]]] = []
     seen: set[str] = set()
 
+    def add_directory(reaction_dir: Path, original_run_dir: Path | None) -> None:
+        key = _dir_key(reaction_dir)
+        if key in seen:
+            return
+        identity = _directory_identity(reaction_dir)
+        if identity is not None:
+            seen.add(key)
+            candidates.append((reaction_dir, original_run_dir, identity))
+
+    # An indexed run keeps its original display name when the scan finds it again.
     records = list_job_location_records(allowed_root) if known_dirs is None else ()
     for record in records:
         if _record_has_excluded_path(record, allowed_root):
@@ -202,26 +204,8 @@ def _candidate_snapshot_dirs(
         if reaction_dir is None:
             continue
         original_run_dir = _original_run_dir(record)
-        if (
-            should_exclude_from_production_runs_scan(reaction_dir, allowed_root)
-            or should_exclude_from_production_runs_scan(
-                reaction_dir / RUN_STATE_FILE,
-                allowed_root,
-            )
-            or (
-                original_run_dir is not None
-                and should_exclude_from_production_runs_scan(original_run_dir, allowed_root)
-            )
-        ):
-            continue
-        key = _dir_key(reaction_dir)
-        if key in seen:
-            continue
-        identity = _directory_identity(reaction_dir)
-        if identity is None:
-            continue
-        seen.add(key)
-        candidates.append((reaction_dir, original_run_dir, identity))
+        if _snapshot_paths_visible(reaction_dir, allowed_root, original_run_dir):
+            add_directory(reaction_dir, original_run_dir)
 
     state_paths = (
         iter_production_runs_artifacts(allowed_root, RUN_STATE_FILE)
@@ -231,15 +215,7 @@ def _candidate_snapshot_dirs(
     for state_path in state_paths:
         if should_exclude_from_production_runs_scan(state_path, allowed_root):
             continue
-        reaction_dir = state_path.parent
-        key = _dir_key(reaction_dir)
-        if key in seen:
-            continue
-        identity = _directory_identity(reaction_dir)
-        if identity is None:
-            continue
-        seen.add(key)
-        candidates.append((reaction_dir, None, identity))
+        add_directory(state_path.parent, None)
 
     return candidates
 

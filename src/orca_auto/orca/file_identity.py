@@ -16,10 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from orca_auto.core.utils.persistence import fsync_directory, open_pinned_readonly
-
-
-def _stable_key(details: os.stat_result) -> tuple[int, int, int, int]:
-    return (details.st_dev, details.st_ino, details.st_size, details.st_mtime_ns)
+from orca_auto.core.utils.stable_fs import file_version
 
 
 def _hash_pinned(
@@ -32,7 +29,7 @@ def _hash_pinned(
         digest.update(chunk)
         total_bytes += len(chunk)
     after = os.fstat(descriptor)
-    if _stable_key(before) != _stable_key(after) or total_bytes != after.st_size:
+    if file_version(before) != file_version(after) or total_bytes != after.st_size:
         raise ValueError(f"{label} changed while it was hashed: {resolved}")
     identity = {"path": str(resolved), "sha256": digest.hexdigest(), "size_bytes": total_bytes}
     return identity, after
@@ -90,7 +87,7 @@ def confined_output_identity(root: str | Path, path: str | Path) -> dict[str, An
             raise ValueError(f"Engine output must be a single-link regular file: {resolved}")
         identity, after = _hash_pinned(descriptor, before, resolved, label="Engine output")
         os.fsync(descriptor)
-        if _stable_key(os.fstat(descriptor)) != _stable_key(after):
+        if file_version(os.fstat(descriptor)) != file_version(after):
             raise ValueError(f"Engine output changed while it was synchronized: {resolved}")
     finally:
         os.close(descriptor)

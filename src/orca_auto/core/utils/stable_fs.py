@@ -62,6 +62,14 @@ def inode_identity(details: os.stat_result) -> tuple[int, int]:
     return int(details.st_dev), int(details.st_ino)
 
 
+def file_version(details: os.stat_result) -> tuple[int, int, int, int]:
+    """Compare file identity, size and modification time across a pinned read.
+
+    Callers enforce their own mode, link-count and byte-count requirements.
+    """
+    return details.st_dev, details.st_ino, details.st_size, details.st_mtime_ns
+
+
 def directory_identity(details: os.stat_result, *, subject: str | Path = "") -> tuple[int, int]:
     """Return ``(st_dev, st_ino)`` for a directory ``stat`` result, refusing anything else."""
 
@@ -224,17 +232,7 @@ def read_stable_regular_file_at(
             if len(payload) > max_bytes:
                 raise StableFsError("too_large", name)
         after = os.fstat(descriptor)
-        if (
-            before.st_dev,
-            before.st_ino,
-            before.st_size,
-            before.st_mtime_ns,
-        ) != (
-            after.st_dev,
-            after.st_ino,
-            after.st_size,
-            after.st_mtime_ns,
-        ) or len(payload) != after.st_size:
+        if file_version(before) != file_version(after) or len(payload) != after.st_size:
             raise StableFsError("changed", name)
         return bytes(payload), after
     finally:
@@ -300,6 +298,7 @@ __all__ = [
     "atomic_write_bytes_at",
     "directory_identity",
     "directory_open_flags",
+    "file_version",
     "inode_identity",
     "open_pinned_directory",
     "open_pinned_directory_at",

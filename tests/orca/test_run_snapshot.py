@@ -244,3 +244,30 @@ def test_collect_run_snapshots_includes_untracked_state_when_index_is_incomplete
         "project/rxn_tracked",
         "untracked/rxn_untracked",
     }
+
+
+def test_snapshot_prefers_indexed_name_and_reads_each_directory_once(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    job = runs / "current"
+    job.mkdir(parents=True)
+    save_state(job, {"run_id": "single", "status": "running", "attempts": []})
+    record = {
+        "job_id": "single",
+        "app_name": "orca_auto_orca",
+        "job_type": "orca_opt",
+        "status": "running",
+        "original_run_dir": str(runs / "original"),
+        "latest_known_path": str(job),
+        "molecule_key": "single",
+        "selected_input_xyz": str(job / "calc.inp"),
+        "resource_request": {},
+        "resource_actual": {},
+    }
+    (runs / "job_locations.json").write_text(json.dumps([record]), encoding="utf-8")
+
+    [indexed] = collect_run_snapshots(runs)
+    [listed] = collect_run_snapshots(runs, known_dirs=[job, job])
+    assert indexed.name == "original"
+    assert listed.name == "current"
+    assert indexed.run_id == listed.run_id == "single"
+    assert indexed.state_file_identity == listed.state_file_identity

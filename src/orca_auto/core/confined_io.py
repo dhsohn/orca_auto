@@ -127,25 +127,10 @@ def read_confined_text(
         after = os.fstat(descriptor)
         visible_file = os.stat(path.name, dir_fd=directory_fd, follow_symlinks=False)
         visible_parent = os.stat(parent, follow_symlinks=False)
-        file_identity = (
-            int(before.st_dev),
-            int(before.st_ino),
-            int(before.st_mode),
-            int(before.st_size),
-            int(before.st_mtime_ns),
-        )
-        if file_identity != (
-            int(after.st_dev),
-            int(after.st_ino),
-            int(after.st_mode),
-            int(after.st_size),
-            int(after.st_mtime_ns),
-        ) or file_identity != (
-            int(visible_file.st_dev),
-            int(visible_file.st_ino),
-            int(visible_file.st_mode),
-            int(visible_file.st_size),
-            int(visible_file.st_mtime_ns),
+        version = stable_fs.file_version(before)
+        if any(
+            stable_fs.file_version(details) != version or details.st_mode != before.st_mode
+            for details in (after, visible_file)
         ):
             raise ValueError(f"{label} changed while it was read: {path}")
         for details in (after, visible_file):
@@ -159,13 +144,7 @@ def read_confined_text(
             before.st_ctime_ns == after.st_ctime_ns == visible_file.st_ctime_ns
         ):
             raise ValueError(f"{label} changed while it was read: {path}")
-        if (
-            int(opened_parent.st_dev),
-            int(opened_parent.st_ino),
-        ) != (
-            int(visible_parent.st_dev),
-            int(visible_parent.st_ino),
-        ):
+        if stable_fs.inode_identity(opened_parent) != stable_fs.inode_identity(visible_parent):
             raise ValueError(f"{label} parent directory changed while it was read: {parent}")
         payload = b"".join(chunks)
         if len(payload) != after.st_size:
@@ -233,7 +212,7 @@ def _open_confined_parent(
     parent_status = os.fstat(directory_fd)
     if (
         expected_parent_identity is not None
-        and (int(parent_status.st_dev), int(parent_status.st_ino)) != expected_parent_identity
+        and stable_fs.inode_identity(parent_status) != expected_parent_identity
     ):
         os.close(directory_fd)
         raise ValueError(f"{label} parent directory identity changed: {parent}")
