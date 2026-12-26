@@ -19,16 +19,15 @@ from ..relaxed_scan import (
 from ..route_rules import RouteFacts
 from .attempts import (
     AttemptReportRow,
+    attempt_chain_section,
     attempt_dicts,
     attempt_report_rows,
     attempts_metric_card,
-    attempts_table_html,
     latest_frequency_analysis,
     parse_attempt_output,
-    terminal_actions_html,
     with_details,
 )
-from .modes import mode_section_html
+from .modes import vibrational_summary_section
 from .render import (
     ChartSeries,
     ReportComponent,
@@ -193,19 +192,11 @@ def scan_report_component(
     alignment_label = data.scan_spec.label() if data.scan_spec is not None else None
     sections: list[tuple[str, str]] = [("Scan energy profile", chart)]
     if is_primary:
-        attempts_html = attempts_table_html(data.attempts, "Scan points") + terminal_actions_html(
-            data.attempts
-        )
-        sections.append(("Attempt chain", attempts_html))
+        sections.append(attempt_chain_section(data.attempts, "Scan points"))
     if not irc_present:
         sections.append(
-            (
-                "Vibrational summary",
-                mode_section_html(
-                    data.mode_summaries,
-                    alignment_label,
-                    frequency_calculation_found=data.frequency_attempt_index is not None,
-                ),
+            vibrational_summary_section(
+                data.mode_summaries, data.frequency_attempt_index, alignment_label=alignment_label
             )
         )
     return ReportComponent(

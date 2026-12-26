@@ -7,6 +7,19 @@ import html
 from ..frequencies import ModeSummary
 
 
+def vibrational_summary_section(
+    summaries: tuple[ModeSummary, ...],
+    frequency_attempt_index: int | None = None,
+    *,
+    alignment_label: str | None = None,
+) -> tuple[str, str]:
+    return "Vibrational summary", mode_section_html(
+        summaries,
+        alignment_label,
+        frequency_calculation_found=frequency_attempt_index is not None,
+    )
+
+
 def mode_section_html(
     summaries: tuple[ModeSummary, ...],
     alignment_label: str | None,

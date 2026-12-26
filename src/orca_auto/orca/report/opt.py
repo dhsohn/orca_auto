@@ -13,16 +13,15 @@ from ..frequencies import FrequencyAnalysis, ModeSummary, mode_summaries
 from ..route_rules import RouteFacts
 from .attempts import (
     AttemptReportRow,
+    attempt_chain_section,
     attempt_dicts,
     attempt_report_rows,
     attempts_metric_card,
-    attempts_table_html,
     earlier_attempt_frequency_note,
     final_or_latest_frequency_evidence,
     latest_optimization_progress,
-    terminal_actions_html,
 )
-from .modes import mode_section_html
+from .modes import vibrational_summary_section
 from .render import (
     ReportComponent,
     ReportHeader,
@@ -187,20 +186,10 @@ def opt_report_component(
     )
     sections: list[tuple[str, str]] = [(section_title, chart)]
     if is_primary:
-        attempts_html = attempts_table_html(data.attempts, "Detail") + terminal_actions_html(
-            data.attempts
-        )
-        sections.append(("Attempt chain", attempts_html))
+        sections.append(attempt_chain_section(data.attempts))
     if not irc_present:
         sections.append(
-            (
-                "Vibrational summary",
-                mode_section_html(
-                    data.mode_summaries,
-                    None,
-                    frequency_calculation_found=data.frequency_attempt_index is not None,
-                ),
-            )
+            vibrational_summary_section(data.mode_summaries, data.frequency_attempt_index)
         )
     formula_text = f" &#183; {html.escape(data.formula)}" if data.formula else ""
     return ReportComponent(

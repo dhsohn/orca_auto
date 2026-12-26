@@ -300,6 +300,12 @@ def terminal_actions_html(rows: Sequence[AttemptReportRow]) -> str:
     )
 
 
+def attempt_chain_section(
+    rows: Sequence[AttemptReportRow], detail_header: str = "Detail"
+) -> tuple[str, str]:
+    return "Attempt chain", attempts_table_html(rows, detail_header) + terminal_actions_html(rows)
+
+
 def attempts_metric_card(rows: Sequence[AttemptReportRow], total_duration_text: str) -> str:
     """The "Attempts" metric card every job report ends its card row with."""
     return metric_card(

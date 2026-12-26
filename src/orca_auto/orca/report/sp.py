@@ -26,14 +26,13 @@ from ..parser import OrcaResult
 from ..route_rules import RouteFacts
 from .attempts import (
     AttemptReportRow,
+    attempt_chain_section,
     attempt_dicts,
     attempt_report_rows,
     attempts_metric_card,
-    attempts_table_html,
     final_or_latest_frequency_evidence,
-    terminal_actions_html,
 )
-from .modes import mode_section_html
+from .modes import vibrational_summary_section
 from .render import (
     ReportComponent,
     ReportHeader,
@@ -173,13 +172,8 @@ def sp_report_component(data: SpReportData) -> ReportComponent:
     """The SP facet is only collected alone, so it is always the primary one."""
     sections: list[tuple[str, str]] = [("Energy summary", _energy_section_html(data))]
     if data.mode_summaries:
-        sections.append(("Vibrational summary", mode_section_html(data.mode_summaries, None)))
-    sections.append(
-        (
-            "Attempt chain",
-            attempts_table_html(data.attempts, "Detail") + terminal_actions_html(data.attempts),
-        )
-    )
+        sections.append(vibrational_summary_section(data.mode_summaries))
+    sections.append(attempt_chain_section(data.attempts))
     if data.si_block_text:
         sections.append(
             (
