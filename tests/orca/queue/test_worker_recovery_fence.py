@@ -23,7 +23,13 @@ from orca_auto.orca.queue.adapter import enqueue
 from orca_auto.orca.queue.models import OrcaWorkerReplayState
 from orca_auto.orca.queue.terminal_marker import terminal_replay_marker_from_entry
 from orca_auto.orca.statuses import RunStatus
-from tests.conftest import RecordingChannel, claim_next_entry, make_app_cfg, write_run_state
+from tests.conftest import (
+    RecordingChannel,
+    claim_next_entry,
+    make_app_cfg,
+    make_queue_entry,
+    write_run_state,
+)
 from tests.queue_worker_helpers import (
     FakeChildren,
     job_record,
@@ -59,6 +65,36 @@ def test_fenced_reconcile_pass_keeps_running_cursor(queue_root: Path) -> None:
     assert replay_state.reconcile_statuses[entry.queue_id] == "running"
     assert replay_state.generation_owners[reaction_key] == entry.queue_id
     assert replay_state.generation_owner_active[reaction_key] is True
+
+
+def test_fenced_snapshot_survives_queue_clear_while_another_row_advances(queue_root: Path) -> None:
+    cfg = make_app_cfg(queue_root)
+    rxn = queue_root / "cleared"
+    rxn.mkdir()
+    key = str(rxn.resolve())
+    # Only the worker's pending snapshot still identifies this generation.
+    cleared = make_queue_entry(reaction_dir=rxn, status=QueueStatus.FAILED)
+    item = settlement.new_work_item(queue_root, cleared, reaction_dir=str(rxn), reaction_key=key)
+    other = queue_root / "other"
+    other.mkdir()
+    active = enqueue(queue_root, str(other))
+    state = OrcaWorkerReplayState(
+        pending_replays={cleared.queue_id: item},
+        reconcile_statuses={cleared.queue_id: "failed"},
+        retry_keys={cleared.queue_id, active.queue_id},
+        stalled_replay_keys={cleared.queue_id, active.queue_id},
+        generation_owners={key: cleared.queue_id},
+        generation_owner_active={key: False},
+    )
+
+    replay.reconcile_terminal_replays(cfg, state, [], fenced_reaction_keys=frozenset({key}))
+
+    assert state.pending_replays == {cleared.queue_id: item}
+    assert state.reconcile_statuses == {cleared.queue_id: "failed", active.queue_id: "pending"}
+    assert state.retry_keys == state.stalled_replay_keys == {cleared.queue_id}
+    assert state.generation_owners == {key: cleared.queue_id, str(other.resolve()): active.queue_id}
+    assert state.generation_owner_active == {key: False, str(other.resolve()): True}
+    assert not (rxn / "job_state.json").exists()
 
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="admission owner identity needs Linux boot_id")
@@ -152,8 +188,13 @@ def test_fail_closed_fence_leaves_reconcile_clock_unadvanced(
     assert sum(1 for record in caplog.records if record.getMessage() == msg) == 2
 
 
-def test_fenced_blocked_marker_keys_preserved_when_unfenced_replay_raises(
+@pytest.mark.parametrize(
+    "failing_step",
+    ["_replay_current_terminal_entries", "_retry_terminal_replays_without_queue_entries"],
+)
+def test_fenced_warnings_preserved_when_unfenced_replay_raises(
     queue_root: Path,
+    failing_step: str,
 ) -> None:
     cfg = make_app_cfg(queue_root)
     rxn = queue_root / "fenced_blocked_marker"
@@ -161,12 +202,17 @@ def test_fenced_blocked_marker_keys_preserved_when_unfenced_replay_raises(
     entry = enqueue(queue_root, str(rxn))
     reaction_key = settlement.reaction_key_for_dir(str(rxn.resolve()))
     assert reaction_key
-    replay_state = OrcaWorkerReplayState(blocked_marker_keys={entry.queue_id})
+    replay_state = OrcaWorkerReplayState(
+        blocked_marker_keys={entry.queue_id},
+        stalled_replay_keys={entry.queue_id},
+        generation_owners={reaction_key: entry.queue_id},
+        generation_owner_active={reaction_key: True},
+    )
     before_rows = roots.list_orca_rows(cfg)
 
     with patch.object(
         replay,
-        "_replay_current_terminal_entries",
+        failing_step,
         side_effect=RuntimeError("unfenced replay failed"),
     ):
         with pytest.raises(RuntimeError, match="unfenced replay failed"):
@@ -178,6 +224,9 @@ def test_fenced_blocked_marker_keys_preserved_when_unfenced_replay_raises(
             )
 
     assert entry.queue_id in replay_state.blocked_marker_keys
+    assert entry.queue_id in replay_state.stalled_replay_keys
+    assert replay_state.generation_owners[reaction_key] == entry.queue_id
+    assert replay_state.generation_owner_active[reaction_key] is True
 
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="admission owner identity needs Linux boot_id")
