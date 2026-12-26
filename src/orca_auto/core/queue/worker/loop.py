@@ -38,7 +38,8 @@ class QueueWorkerLoop:
         self._running: dict[str, Any] = {}
         self._shutdown_requested = False
 
-    def run(self) -> int:
+    def _run_supervised(self, work: Callable[[], None]) -> int:
+        """Run either poll mode with the same signal handlers and shutdown sweep."""
         self._install_signal_handlers()
         try:
             try:
@@ -46,15 +47,23 @@ class QueueWorkerLoop:
             except Exception as exc:  # noqa: BLE001 - any startup failure is one error line
                 LOGGER.error("Queue worker startup failed: %s", exc)
                 return 1
-            while not self._shutdown_requested:
-                with self._poll_pass():
-                    self.run_pass()
+            work()
         except KeyboardInterrupt:
             self._shutdown_requested = True
         finally:
-            self._shutdown_all()
-            self._after_run()
+            try:
+                self._shutdown_all()
+            finally:
+                self._after_run()
         return 0
+
+    def run(self) -> int:
+        def poll() -> None:
+            while not self._shutdown_requested:
+                with self._poll_pass():
+                    self.run_pass()
+
+        return self._run_supervised(poll)
 
     def run_once(
         self,
@@ -62,22 +71,13 @@ class QueueWorkerLoop:
         idle_message: str | None = None,
         blocked_message: str | None = None,
     ) -> int:
-        self._install_signal_handlers()
-        try:
-            try:
-                self._before_run()
-            except Exception as exc:  # noqa: BLE001 - same one-line surface as run()
-                LOGGER.error("Queue worker startup failed: %s", exc)
-                return 1
+        def supervise_one() -> None:
             outcome = self._fill_slots(max_new_jobs=1)
-            if outcome == "idle":
-                if idle_message:
-                    print(idle_message)
-                return 0
-            if outcome == "blocked":
-                if blocked_message:
-                    print(blocked_message)
-                return 0
+            if outcome in ("idle", "blocked"):
+                message = idle_message if outcome == "idle" else blocked_message
+                if message:
+                    print(message)
+                return
 
             while self._running and not self._shutdown_requested:
                 with self._poll_pass():
@@ -85,12 +85,8 @@ class QueueWorkerLoop:
                     self._check_cancel_requests()
                     if self._running:
                         self._sleep()
-        except KeyboardInterrupt:
-            self._shutdown_requested = True
-        finally:
-            self._shutdown_all()
-            self._after_run()
-        return 0
+
+        return self._run_supervised(supervise_one)
 
     def _before_run(self) -> None:
         return None

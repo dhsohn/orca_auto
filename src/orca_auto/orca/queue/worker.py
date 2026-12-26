@@ -18,7 +18,7 @@ import logging
 import os
 import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -249,11 +249,11 @@ class OrcaQueueWorker(QueueWorkerLoop):
 
     # -- loop lifecycle -----------------------------------------------------
 
-    def run(self) -> int:
+    def _run_supervised(self, work: Callable[[], None]) -> int:
         with contextlib.ExitStack() as stack:
             if not self._acquire_worker_lock(stack):
                 return 1
-            return super().run()
+            return super()._run_supervised(work)
 
     def run_once(
         self,
@@ -261,13 +261,7 @@ class OrcaQueueWorker(QueueWorkerLoop):
         idle_message: str | None = "No pending jobs.",
         blocked_message: str | None = "status: waiting_for_slot",
     ) -> int:
-        with contextlib.ExitStack() as stack:
-            if not self._acquire_worker_lock(stack):
-                return 1
-            return super().run_once(
-                idle_message=idle_message,
-                blocked_message=blocked_message,
-            )
+        return super().run_once(idle_message=idle_message, blocked_message=blocked_message)
 
     def _before_run(self) -> None:
         self._write_pid_file()
@@ -473,9 +467,8 @@ class OrcaQueueWorker(QueueWorkerLoop):
 
     # -- admission ----------------------------------------------------------
 
-    def _release_admission_slot(self, admission_token: str) -> object:
-        released: object = release_slot(self.admission_root, admission_token)
-        return released
+    def _release_admission_slot(self, admission_token: str) -> bool:
+        return release_slot(self.admission_root, admission_token)
 
     def _begin_fill_pass(self) -> None:
         self._fill_pass_repaired = False
@@ -545,60 +538,18 @@ class OrcaQueueWorker(QueueWorkerLoop):
         # capacity; a candidate that loses the race simply releases the slot.
         if not admission_has_capacity(self.admission_root, self.max_concurrent):
             return "blocked", None
-        # select -> validate -> claim, and on any refusal back to select. The
-        # claim takes exactly the validated row; a row passed over here (not
-        # claimable, withheld, or lost to a concurrent change) is not offered
-        # again in this call, so the loop ends.
-        passed_over: set[str] = set()
-
-        def skip(entry: QueueEntry) -> bool:
-            return entry.queue_id in passed_over or self._skip_entry(entry)
-
         admission_token: str | None = None
         try:
-            while True:
-                candidate = roots.peek_next_entry(self.cfg, skip_entry_fn=skip)
-                if candidate is None:
-                    break
-                # The full repair's result is spent on the first candidate,
-                # whatever becomes of it: any later candidate, after a refusal
-                # or a lost claim, is checked on its own.
-                reuses_full_repair = validated.get(candidate.queue_id) == candidate
-                validated = {}
-                if not reuses_full_repair:
-                    verdict = publication_repair.check_queue_publication(
-                        self.cfg, self.queue_root, candidate
-                    )
-                    if verdict is not publication_repair.PublicationVerdict.ELIGIBLE:
-                        passed_over.add(candidate.queue_id)
-                        if verdict is publication_repair.PublicationVerdict.WITHHELD:
-                            self._publication_withheld_ids = self._publication_withheld_ids | {
-                                candidate.queue_id
-                            }
-                        continue
+            for candidate in self._validated_candidates(validated):
+                # A lost claim keeps the same reservation for the next eligible row.
                 if admission_token is None:
-                    if self._base_runtime is not None:
-                        try:
-                            self._child_runtime = self._launch_stack.enter_context(
-                                child_runtime.for_launch(self._base_runtime, self.queue_root)
-                            )
-                        except child_runtime.PublicationBusy:
-                            return "blocked", None
-                        except Exception:
-                            logger.exception("Queue admission paused: invalid child runtime")
-                            return "blocked", None
-                    admission_token = _try_reserve_admission_slot(
-                        self.admission_root, self.max_concurrent, owned=self._owns_slot
-                    )
+                    admission_token = self._reserve_launch_slot()
                     if admission_token is None:
                         return "blocked", None
                 claimed = roots.claim_entry(self.cfg, candidate)
                 if claimed is not None:
                     queue_root, entry = claimed
-                    return "processed", ReservedQueueEntry(
-                        queue_root=queue_root, entry=entry, admission_token=admission_token
-                    )
-                passed_over.add(candidate.queue_id)
+                    return "processed", ReservedQueueEntry(queue_root, entry, admission_token)
         except Exception:
             if admission_token is not None:
                 self._release_admission_slot(admission_token)
@@ -606,6 +557,44 @@ class OrcaQueueWorker(QueueWorkerLoop):
         if admission_token is not None:
             self._release_admission_slot(admission_token)
         return "idle", None
+
+    def _validated_candidates(self, validated: Mapping[str, QueueEntry]) -> Iterator[QueueEntry]:
+        """Preview each id at most once, re-reading the queue after every lost claim."""
+        seen: set[str] = set()
+
+        def skip(entry: QueueEntry) -> bool:
+            return entry.queue_id in seen or self._skip_entry(entry)
+
+        while (candidate := roots.peek_next_entry(self.cfg, skip_entry_fn=skip)) is not None:
+            # Only the first preview can use the full repair, even if it is refused.
+            already_checked = not seen and validated.get(candidate.queue_id) == candidate
+            seen.add(candidate.queue_id)
+            if already_checked:
+                yield candidate
+                continue
+            verdict = publication_repair.check_queue_publication(
+                self.cfg, self.queue_root, candidate
+            )
+            if verdict is publication_repair.PublicationVerdict.ELIGIBLE:
+                yield candidate
+            elif verdict is publication_repair.PublicationVerdict.WITHHELD:
+                self._publication_withheld_ids |= {candidate.queue_id}
+
+    def _reserve_launch_slot(self) -> str | None:
+        """Pin a prepared runtime before reserving capacity or claiming a row."""
+        if self._base_runtime is not None:
+            try:
+                self._child_runtime = self._launch_stack.enter_context(
+                    child_runtime.for_launch(self._base_runtime, self.queue_root)
+                )
+            except child_runtime.PublicationBusy:
+                return None
+            except Exception:
+                logger.exception("Queue admission paused: invalid child runtime")
+                return None
+        return _try_reserve_admission_slot(
+            self.admission_root, self.max_concurrent, owned=self._owns_slot
+        )
 
     def _unresolved_terminal_reaction_keys(self) -> frozenset[str] | None:
         """Reaction directories whose last generation has unpublished terminal state.
@@ -772,22 +761,15 @@ class OrcaQueueWorker(QueueWorkerLoop):
             return False
 
         try:
-            if not self._on_worker_process_started(
+            attached = self._on_worker_process_started(
                 queue_root,
                 entry,
                 process=proc,
                 admission_token=admission_token,
-            ):
-                # The one refusal: the reserved slot vanished before attach. The
-                # child must not run unadmitted; fail the row and release once.
+            )
+            if not attached:
+                # The reserved slot vanished. Stop the unadmitted child first.
                 terminate_process_group(proc)
-                self._handle_worker_start_error(
-                    queue_root,
-                    entry,
-                    admission_token,
-                    OSError("admission_slot_missing"),
-                )
-                return False
         except Exception as exc:  # noqa: BLE001
             self._terminate_untracked_process(proc)
             self._handle_worker_start_error(
@@ -795,6 +777,14 @@ class OrcaQueueWorker(QueueWorkerLoop):
                 entry,
                 admission_token,
                 OSError(f"worker attach failed: {exc}"),
+            )
+            return False
+
+        if not attached:
+            # Mark and release outside the attach handler. A cleanup error must
+            # reach the poll loop without triggering a second stop or release.
+            self._handle_worker_start_error(
+                queue_root, entry, admission_token, OSError("admission_slot_missing")
             )
             return False
 

@@ -475,6 +475,38 @@ def test_a_lost_claim_validates_the_next_candidate_before_claiming_it(
     assert [started.entry.queue_id for started in child_starter.started] == [second.queue_id]
 
 
+def test_lost_claim_releases_reservation_if_next_validation_raises(
+    make_worker: Callable[..., OrcaQueueWorker],
+    child_starter: ChildStarter,
+    queue_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    worker = make_worker(max_concurrent=1, start=child_starter)
+    first, second = (_enqueue_ready(queue_root, f"mol_{name}") for name in "AB")
+    repair = queue_worker_mod.publication_repair
+
+    def fail_validation(cfg: Any, root: Path, entry: QueueEntry) -> None:
+        assert entry.queue_id == second.queue_id
+        assert len(_slots(queue_root)) == 1
+        raise QueueLockTimeoutError("validation timed out")
+
+    def lose_claim(cfg: Any, entry: QueueEntry) -> None:
+        assert entry.queue_id == first.queue_id
+        monkeypatch.setattr(repair, "check_queue_publication", fail_validation)
+        return None
+
+    monkeypatch.setattr(queue_worker_mod.roots, "claim_entry", lose_claim)
+    with pytest.raises(QueueLockTimeoutError, match="validation timed out"):
+        worker._fill_slots()
+
+    assert _slots(queue_root) == []
+    assert child_starter.started == []
+    assert queue_statuses(queue_root) == {
+        first.queue_id: QueueStatus.PENDING,
+        second.queue_id: QueueStatus.PENDING,
+    }
+
+
 def test_a_direct_admission_always_runs_the_full_repair(
     make_worker: Callable[..., OrcaQueueWorker],
     child_starter: ChildStarter,
