@@ -12,10 +12,8 @@ import dataclasses
 import os
 import stat
 from collections.abc import Sequence
-from contextlib import ExitStack
 from pathlib import Path
 
-from orca_auto.core.utils.lock import FileLockTimeoutError, file_lock_at
 from orca_auto.core.utils.stable_fs import unlink_at_if_present as _unlink_at_if_present
 
 from ._constants import (
@@ -23,7 +21,6 @@ from ._constants import (
     _INSPECT_SIZE_WALK_MAX_ENTRIES,
     _PUBLICATION_JOURNAL_FILE_NAME,
     _PUBLICATION_TEMP_NAME_RE,
-    _SCRATCH_ROOT_LOCK_FILE_NAME,
     _SCRATCH_ROOT_LOCK_TIMEOUT_SECONDS,
     SCRATCH_REMOVABLE_STATES,
     SCRATCH_STATE_LIVE,
@@ -42,7 +39,7 @@ from ._reports import (
     ScratchWorkspaceRemoval,
     ScratchWorkspaceReport,
 )
-from ._workspace import _remove_owned_workspace_at
+from ._workspace import _remove_owned_workspace_at, _scratch_root_lock
 
 
 def durable_publication_journal_status(durable_dir: Path) -> PublicationJournalStatus | None:
@@ -206,21 +203,12 @@ def remove_scratch_workspace(
         raise EngineScratchError(f"engine scratch root is a symlink: {root}")
     root_fd, _root_identity = _open_pinned_directory(root, label="engine scratch root")
     try:
-        with ExitStack() as root_lock:
-            try:
-                root_lock.enter_context(
-                    file_lock_at(
-                        root_fd,
-                        _SCRATCH_ROOT_LOCK_FILE_NAME,
-                        display_path=root / _SCRATCH_ROOT_LOCK_FILE_NAME,
-                        timeout_seconds=_SCRATCH_ROOT_LOCK_TIMEOUT_SECONDS,
-                    )
-                )
-            except FileLockTimeoutError as exc:
-                raise EngineScratchError(
-                    "engine scratch root stayed busy with a peer workspace for "
-                    f"{_SCRATCH_ROOT_LOCK_TIMEOUT_SECONDS:.0f} s"
-                ) from exc
+        with _scratch_root_lock(
+            root,
+            root_fd,
+            timeout_seconds=_SCRATCH_ROOT_LOCK_TIMEOUT_SECONDS,
+            busy_error=EngineScratchError,
+        ):
             try:
                 report, identity = _inspect_workspace_entry(
                     root,
@@ -237,45 +225,8 @@ def remove_scratch_workspace(
                     f"refusing to remove {report.state} engine scratch workspace: {report.path}"
                 )
             _remove_owned_workspace_at(root_fd, workspace_name, identity)
-            if report.durable_dir is None:
-                return ScratchWorkspaceRemoval(
-                    report=report,
-                    removed_durable_entries=(),
-                    publication_journal_removed=False,
-                    durable_note="manifest names no durable generation; nothing else to clean",
-                )
-            if not report.manifest_valid:
-                return ScratchWorkspaceRemoval(
-                    report=report,
-                    removed_durable_entries=(),
-                    publication_journal_removed=False,
-                    durable_note=(
-                        "manifest is invalid; its durable generation path is not trusted "
-                        "and was left alone"
-                    ),
-                )
-            if not _durable_dir_within_root(report.durable_dir, durable_root):
-                return ScratchWorkspaceRemoval(
-                    report=report,
-                    removed_durable_entries=(),
-                    publication_journal_removed=False,
-                    durable_note=(
-                        "durable generation lies outside the configured runs root; "
-                        "its publication files were left alone"
-                    ),
-                )
-            if _other_live_workspace_targets(root, root_fd, workspace_name, report.durable_dir):
-                return ScratchWorkspaceRemoval(
-                    report=report,
-                    removed_durable_entries=(),
-                    publication_journal_removed=False,
-                    durable_note=(
-                        "a live workspace still publishes into this durable generation; "
-                        "its publication files were left alone"
-                    ),
-                )
-            removed, journal_removed, note = _clean_durable_publication_leftovers(
-                Path(report.durable_dir)
+            removed, journal_removed, note = _clean_removed_workspace_publication(
+                root, root_fd, report, durable_root
             )
             return ScratchWorkspaceRemoval(
                 report=report,
@@ -285,6 +236,32 @@ def remove_scratch_workspace(
             )
     finally:
         os.close(root_fd)
+
+
+def _clean_removed_workspace_publication(
+    root: Path,
+    root_fd: int,
+    report: ScratchWorkspaceReport,
+    durable_root: Path | None,
+) -> tuple[tuple[str, ...], bool, str | None]:
+    """Clean only a trusted generation with no other live publisher under the root lock."""
+    if report.durable_dir is None:
+        note = "manifest names no durable generation; nothing else to clean"
+    elif not report.manifest_valid:
+        note = "manifest is invalid; its durable generation path is not trusted and was left alone"
+    elif not _durable_dir_within_root(report.durable_dir, durable_root):
+        note = (
+            "durable generation lies outside the configured runs root; "
+            "its publication files were left alone"
+        )
+    elif _other_live_workspace_targets(root, root_fd, report.name, report.durable_dir):
+        note = (
+            "a live workspace still publishes into this durable generation; "
+            "its publication files were left alone"
+        )
+    else:
+        return _clean_durable_publication_leftovers(Path(report.durable_dir))
+    return (), False, note
 
 
 def _durable_dir_within_root(durable_dir: str, durable_root: Path | None) -> bool:
