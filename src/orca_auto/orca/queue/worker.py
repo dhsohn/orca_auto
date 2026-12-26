@@ -485,8 +485,8 @@ class OrcaQueueWorker(QueueWorkerLoop):
         """Admit one row: the whole reserve-before-claim sequence, in order.
 
         Withheld directories, publication repair, queued notification, capacity,
-        preview, slot reservation, claim by id, and slot release when the claim
-        is lost. The full publication repair, which validates every pending
+        preview, slot reservation, claim by id, and slot release if no row is
+        claimed. The full publication repair, which validates every pending
         row, runs on the first admission of a fill pass; after that each
         candidate is validated on its own before it is claimed, including the
         next candidate after a lost claim.
@@ -535,13 +535,12 @@ class OrcaQueueWorker(QueueWorkerLoop):
         # an admission reservation is a durable write to the shared slot file that
         # an idle worker must not pay (twice, with the release) on every poll. The
         # slot still comes before the claim so a claimed row always holds
-        # capacity; a candidate that loses the race simply releases the slot.
+        # capacity. Keep that reservation while checking the remaining candidates.
         if not admission_has_capacity(self.admission_root, self.max_concurrent):
             return "blocked", None
         admission_token: str | None = None
         try:
             for candidate in self._validated_candidates(validated):
-                # A lost claim keeps the same reservation for the next eligible row.
                 if admission_token is None:
                     admission_token = self._reserve_launch_slot()
                     if admission_token is None:
