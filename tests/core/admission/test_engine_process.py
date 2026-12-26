@@ -161,6 +161,53 @@ def test_engine_slot_state_machine_and_release_guards(
     assert admission.release_slot(tmp_path, token) is True
 
 
+def test_engine_updates_skip_stale_or_already_completed_records(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = _reserve_managed(tmp_path, monkeypatch)
+    idle = admission.get_slot(tmp_path, token)
+    assert idle is not None
+    with monkeypatch.context() as guard:
+        guard.setattr(
+            admission_persistence,
+            "save_slots",
+            lambda *_: pytest.fail("a completed slot must not be rewritten"),
+        )
+        assert admission.complete_slot_engine_process(tmp_path, token) == idle
+        assert (
+            admission.complete_slot_engine_process(
+                tmp_path,
+                token,
+                expected_owner_pid=idle.owner_pid,
+            )
+            is None
+        )
+
+    pending = admission.prepare_slot_engine_process(tmp_path, token)
+    assert pending is not None
+    assert (
+        admission.complete_slot_engine_process(
+            tmp_path,
+            token,
+            expected_owner_process_start_ticks=pending.process_start_ticks + 1,
+        )
+        is None
+    )
+    assert admission.get_slot(tmp_path, token) == pending
+    active = admission.set_slot_engine_process(
+        tmp_path, token, pid=202, pgid=202, process_start_ticks=2002
+    )
+    assert active is not None
+    assert (
+        admission.clear_slot_engine_process(
+            tmp_path, token, expected_pid=202, expected_process_boot_id=None
+        )
+        is None
+    )
+    assert admission.get_slot(tmp_path, token) == active
+
+
 @pytest.mark.parametrize(
     "payload",
     [
@@ -625,6 +672,30 @@ def test_prepare_compensates_pending_record_after_post_replace_save_error(
     slot = admission.get_slot(tmp_path, token)
     assert slot is not None and slot.engine_process_state == "idle"
     assert save_calls == 2
+
+
+def test_prepare_preserves_the_original_failure_if_compensation_also_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = _reserve_managed(tmp_path, monkeypatch)
+    original_save = admission_persistence.save_slots
+    attempts: list[str] = []
+
+    def fail_both_saves(root: Path, slots: list[store.AdmissionSlot]) -> None:
+        [slot] = slots
+        attempts.append(slot.engine_process_state)
+        if slot.engine_process_state == "pending":
+            original_save(root, slots)
+            raise OSError("pending save failed after replace")
+        raise OSError("compensation failed")
+
+    monkeypatch.setattr(admission_persistence, "save_slots", fail_both_saves)
+    with pytest.raises(OSError, match="pending save failed after replace"):
+        admission.prepare_slot_engine_process(tmp_path, token)
+
+    assert attempts == ["pending", "idle"]
+    [retained] = admission.list_all_slots(tmp_path)
+    assert retained.engine_process_state == "pending"
 
 
 def test_prepare_compensation_never_discards_visible_active_identity(

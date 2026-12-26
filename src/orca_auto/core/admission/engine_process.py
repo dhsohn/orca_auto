@@ -6,6 +6,7 @@ import os
 import signal
 import time
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
@@ -103,7 +104,8 @@ def _clear_record(
     *,
     next_state: str = ENGINE_PROCESS_IDLE,
 ) -> None:
-    cleared = clear_slot_engine_process(
+    clear = partial(
+        clear_slot_engine_process,
         root,
         slot.token,
         expected_pid=slot.engine_pid,
@@ -111,39 +113,21 @@ def _clear_record(
         expected_process_boot_id=slot.engine_process_boot_id,
         next_state=next_state,
     )
-    if cleared is None:
-        current = get_slot(root, slot.token)
-        if current is None or current.engine_process_state == ENGINE_PROCESS_IDLE:
-            return
-        current_identity = (
-            current.engine_pid,
-            current.engine_pgid,
-            current.engine_process_start_ticks,
-            current.engine_process_boot_id,
-        )
-        expected_identity = (
-            slot.engine_pid,
-            slot.engine_pgid,
-            slot.engine_process_start_ticks,
-            slot.engine_process_boot_id,
-        )
-        if (
-            current.engine_process_state == ENGINE_PROCESS_ACTIVE
-            and current_identity == expected_identity
-        ):
-            retried = clear_slot_engine_process(
-                root,
-                slot.token,
-                expected_pid=slot.engine_pid,
-                expected_process_start_ticks=slot.engine_process_start_ticks,
-                expected_process_boot_id=slot.engine_process_boot_id,
-                next_state=next_state,
-            )
-            if retried is not None:
-                return
-        raise EngineProcessRecordError(
-            f"Engine process record changed while clearing admission slot {slot.token}"
-        )
+
+    if clear() is not None:
+        return
+    current = get_slot(root, slot.token)
+    if current is None or current.engine_process_state == ENGINE_PROCESS_IDLE:
+        return
+    if (
+        current.engine_process_state == ENGINE_PROCESS_ACTIVE
+        and current.engine_identity == slot.engine_identity
+        and clear() is not None
+    ):
+        return
+    raise EngineProcessRecordError(
+        f"Engine process record changed while clearing admission slot {slot.token}"
+    )
 
 
 def register_slot_engine_process(

@@ -137,7 +137,7 @@ def _updated_inactive_engine_process_state(
     if value is None:
         return slot.engine_process_state
     state = _inactive_engine_process_state(value)
-    if slot.engine_process_state == ENGINE_PROCESS_ACTIVE and state != ENGINE_PROCESS_ACTIVE:
+    if slot.engine_process_state == ENGINE_PROCESS_ACTIVE:
         raise ValueError("Cannot discard an active engine identity through metadata update")
     return state
 
@@ -159,44 +159,49 @@ def _slot_owner_alive(slot: AdmissionSlot) -> bool:
     return False
 
 
-def _resolved_slot_ownership(
+def _updated_slot_metadata(
     slot: AdmissionSlot,
     *,
-    owner_pid: int | None,
+    owner_pid: int,
+    state: str,
+    work_dir: str | Path | None,
+    queue_id: str | None,
+    app_name: str | None,
+    task_id: str | None,
     engine_process_state: str | None,
-    default_owner_pid: int,
-) -> tuple[int, int, str, str]:
-    """Resolve the owner identity a slot update may claim.
+    source: str | None = None,
+) -> AdmissionSlot:
+    """Apply metadata and owner changes together to the same locked record.
 
-    An update either keeps the current owner or takes over an inactive slot; an
-    active or pending engine slot never changes hands, and an owner whose start
-    ticks or boot id cannot be observed is refused rather than trusted.
+    Activation defaults to the caller's PID. A metadata update keeps the
+    current owner by default. Both must verify any new owner and neither
+    may transfer an active or pending engine.
     """
-    resolved_owner_pid = owner_pid if owner_pid is not None else default_owner_pid
-    if type(resolved_owner_pid) is not int or resolved_owner_pid <= 0:
+    if type(owner_pid) is not int or owner_pid <= 0:
         raise ValueError("Admission slot owner PID must be a positive integer")
-    if (
-        slot.engine_process_state in {ENGINE_PROCESS_ACTIVE, ENGINE_PROCESS_PENDING}
-        and resolved_owner_pid != slot.owner_pid
-    ):
+    transfer = owner_pid != slot.owner_pid
+    if transfer and slot.engine_process_state in {ENGINE_PROCESS_ACTIVE, ENGINE_PROCESS_PENDING}:
         raise ValueError("Cannot transfer ownership of an active or pending engine slot")
     owner_start_ticks = (
-        slot.process_start_ticks
-        if resolved_owner_pid == slot.owner_pid
-        else process_utils.process_start_ticks(resolved_owner_pid)
+        process_utils.process_start_ticks(owner_pid) if transfer else slot.process_start_ticks
     )
-    resolved_engine_process_state = _updated_inactive_engine_process_state(
-        slot,
-        engine_process_state,
-    )
-    owner_boot_id: str | None
-    if resolved_owner_pid == slot.owner_pid:
-        owner_boot_id = slot.owner_boot_id
-    else:
-        owner_boot_id = process_utils.linux_boot_id()
+    engine_state = _updated_inactive_engine_process_state(slot, engine_process_state)
+    owner_boot_id = process_utils.linux_boot_id() if transfer else slot.owner_boot_id
     if owner_start_ticks is None or owner_boot_id is None:
         raise ValueError("Cannot verify admission slot owner process identity")
-    return resolved_owner_pid, owner_start_ticks, owner_boot_id, resolved_engine_process_state
+    return replace(
+        slot,
+        state=state,
+        work_dir=slot.work_dir if work_dir is None else _normalize_work_dir_lenient(work_dir),
+        queue_id=slot.queue_id if queue_id is None else queue_id.strip(),
+        source=slot.source if source is None else source.strip(),
+        app_name=slot.app_name if app_name is None else app_name.strip(),
+        task_id=slot.task_id if task_id is None else task_id.strip(),
+        owner_pid=owner_pid,
+        process_start_ticks=owner_start_ticks,
+        owner_boot_id=owner_boot_id,
+        engine_process_state=engine_state,
+    )
 
 
 @contextmanager
@@ -434,29 +439,16 @@ def activate_reserved_slot(
     owned: SlotOwnership | None = None,
 ) -> AdmissionSlot | None:
     def activate(slot: AdmissionSlot) -> tuple[AdmissionSlot, AdmissionSlot]:
-        (
-            resolved_owner_pid,
-            owner_start_ticks,
-            owner_boot_id,
-            resolved_engine_process_state,
-        ) = _resolved_slot_ownership(
+        updated = _updated_slot_metadata(
             slot,
-            owner_pid=owner_pid,
-            engine_process_state=engine_process_state,
-            default_owner_pid=os.getpid(),
-        )
-        updated = replace(
-            slot,
+            owner_pid=os.getpid() if owner_pid is None else owner_pid,
             state=state.strip() or slot.state or SLOT_STATE_ACTIVE,
-            work_dir=slot.work_dir if work_dir is None else _normalize_work_dir_lenient(work_dir),
-            queue_id=slot.queue_id if queue_id is None else queue_id.strip(),
-            owner_pid=resolved_owner_pid,
-            process_start_ticks=owner_start_ticks,
-            owner_boot_id=owner_boot_id,
-            source=slot.source if source is None else source.strip(),
-            app_name=slot.app_name if app_name is None else app_name.strip(),
-            task_id=slot.task_id if task_id is None else task_id.strip(),
-            engine_process_state=resolved_engine_process_state,
+            work_dir=work_dir,
+            queue_id=queue_id,
+            source=source,
+            app_name=app_name,
+            task_id=task_id,
+            engine_process_state=engine_process_state,
         )
         return updated, updated
 
@@ -484,6 +476,31 @@ def release_slot(root: str | Path, token: str) -> bool:
     return AdmissionStore.for_root(root).mutate_all_slots(release)
 
 
+def _update_engine_slot(
+    root: str | Path,
+    token: str,
+    update: Callable[[AdmissionSlot], AdmissionSlot | None],
+) -> AdmissionSlot | None:
+    """Update a single record even after its owner has died.
+
+    Returning None refuses the update. Returning the original frozen slot
+    acknowledges an already completed transition without rewriting the file.
+    """
+
+    def mutate(slots: list[AdmissionSlot]) -> tuple[AdmissionSlot | None, bool]:
+        for index, slot in enumerate(slots):
+            if slot.token != token:
+                continue
+            updated = update(slot)
+            if updated is None or updated is slot:
+                return updated, False
+            slots[index] = updated
+            return updated, True
+        return None, False
+
+    return AdmissionStore.for_root(root).mutate_all_slots(mutate)
+
+
 def set_slot_engine_process(
     root: str | Path,
     token: str,
@@ -495,52 +512,67 @@ def set_slot_engine_process(
 ) -> AdmissionSlot | None:
     if any(type(value) is not int for value in (pid, pgid, process_start_ticks)):
         raise ValueError("Invalid engine process identity")
-    pid_value = pid
-    pgid_value = pgid
-    ticks_value = process_start_ticks
-    boot_id_value = (
+    boot_id = (
         process_boot_id.strip()
         if isinstance(process_boot_id, str)
         else process_utils.linux_boot_id() or ""
     )
-    if pid_value <= 0 or pgid_value != pid_value or ticks_value <= 0 or not boot_id_value:
+    if pid <= 0 or pgid != pid or process_start_ticks <= 0 or not boot_id:
         raise ValueError("Invalid engine process identity")
 
-    def update(slots: list[AdmissionSlot]) -> tuple[AdmissionSlot | None, bool]:
-        for index, slot in enumerate(slots):
-            if slot.token != token:
-                continue
-            existing_identity = (
-                slot.engine_pid,
-                slot.engine_pgid,
-                slot.engine_process_start_ticks,
-                slot.engine_process_boot_id,
+    def update(slot: AdmissionSlot) -> AdmissionSlot:
+        if slot.engine_process_state == ENGINE_PROCESS_ACTIVE and slot.engine_identity != (
+            pid,
+            pgid,
+            process_start_ticks,
+            boot_id,
+        ):
+            raise ValueError(f"Admission slot {token} already owns another engine process")
+        if slot.engine_process_state not in {ENGINE_PROCESS_PENDING, ENGINE_PROCESS_ACTIVE}:
+            raise ValueError(f"Admission slot {token} was not prepared before engine launch")
+        if slot.owner_boot_id != boot_id:
+            raise ValueError(
+                f"Admission slot {token} owner and engine boot identities do not match"
             )
-            requested_identity = (pid_value, pgid_value, ticks_value, boot_id_value)
-            if (
-                slot.engine_process_state == ENGINE_PROCESS_ACTIVE
-                and existing_identity != requested_identity
-            ):
-                raise ValueError(f"Admission slot {token} already owns another engine process")
-            if slot.engine_process_state not in {ENGINE_PROCESS_PENDING, ENGINE_PROCESS_ACTIVE}:
-                raise ValueError(f"Admission slot {token} was not prepared before engine launch")
-            if slot.owner_boot_id != boot_id_value:
-                raise ValueError(
-                    f"Admission slot {token} owner and engine boot identities do not match"
-                )
-            updated = replace(
-                slot,
-                engine_process_state=ENGINE_PROCESS_ACTIVE,
-                engine_pid=pid_value,
-                engine_pgid=pgid_value,
-                engine_process_start_ticks=ticks_value,
-                engine_process_boot_id=boot_id_value,
-            )
-            slots[index] = updated
-            return updated, True
-        return None, False
+        return replace(
+            slot,
+            engine_process_state=ENGINE_PROCESS_ACTIVE,
+            engine_pid=pid,
+            engine_pgid=pgid,
+            engine_process_start_ticks=process_start_ticks,
+            engine_process_boot_id=boot_id,
+        )
 
-    return AdmissionStore.for_root(root).mutate_all_slots(update)
+    return _update_engine_slot(root, token, update)
+
+
+def _without_engine_identity(slot: AdmissionSlot, state: str) -> AdmissionSlot:
+    return replace(
+        slot,
+        engine_process_state=state,
+        engine_pid=None,
+        engine_pgid=None,
+        engine_process_start_ticks=None,
+        engine_process_boot_id=None,
+    )
+
+
+def _undo_failed_prepare(root: Path, original: AdmissionSlot) -> None:
+    """Under the same lock, undo only our pending marker, never an active engine."""
+    slots = _load_slots(root)
+    for index, slot in enumerate(slots):
+        if slot.token != original.token:
+            continue
+        if (
+            slot.owner_pid == original.owner_pid
+            and slot.process_start_ticks == original.process_start_ticks
+            and slot.owner_boot_id == original.owner_boot_id
+            and slot.engine_process_state == ENGINE_PROCESS_PENDING
+            and all(value is None for value in slot.engine_identity)
+        ):
+            slots[index] = replace(slot, engine_process_state=ENGINE_PROCESS_IDLE)
+            _admission_persistence.save_slots(root, slots)
+        return
 
 
 def prepare_slot_engine_process(root: str | Path, token: str) -> AdmissionSlot | None:
@@ -561,53 +593,14 @@ def prepare_slot_engine_process(root: str | Path, token: str) -> AdmissionSlot |
                 raise ValueError(
                     f"Admission slot {token} has an ambiguous or stale owner boot identity"
                 )
-            updated = replace(
-                slot,
-                engine_process_state=ENGINE_PROCESS_PENDING,
-                engine_pid=None,
-                engine_pgid=None,
-                engine_process_start_ticks=None,
-                engine_process_boot_id=None,
-            )
+            updated = _without_engine_identity(slot, ENGINE_PROCESS_PENDING)
             slots[index] = updated
             try:
                 _admission_persistence.save_slots(admission_store.root, slots)
             except BaseException:
-                # atomic_write_json may have replaced the file before a
-                # parent-directory fsync fails. Popen has not happened yet,
-                # so restore only the exact pending marker created above.
-                # Never erase an active identity observed during recovery.
+                # A directory fsync can fail after atomic replacement but before Popen.
                 try:
-                    visible_slots = _load_slots(admission_store.root)
-                    for visible_index, visible in enumerate(visible_slots):
-                        if visible.token != token:
-                            continue
-                        same_owner = (
-                            visible.owner_pid,
-                            visible.process_start_ticks,
-                            visible.owner_boot_id,
-                        ) == (
-                            slot.owner_pid,
-                            slot.process_start_ticks,
-                            slot.owner_boot_id,
-                        )
-                        if (
-                            same_owner
-                            and visible.engine_process_state == ENGINE_PROCESS_PENDING
-                            and visible.engine_pid is None
-                            and visible.engine_pgid is None
-                            and visible.engine_process_start_ticks is None
-                            and visible.engine_process_boot_id is None
-                        ):
-                            visible_slots[visible_index] = replace(
-                                visible,
-                                engine_process_state=ENGINE_PROCESS_IDLE,
-                            )
-                            _admission_persistence.save_slots(
-                                admission_store.root,
-                                visible_slots,
-                            )
-                        break
+                    _undo_failed_prepare(admission_store.root, slot)
                 except BaseException:  # noqa: BLE001 - preserve the original save failure
                     pass
                 raise
@@ -633,63 +626,33 @@ def complete_slot_engine_process(
     ):
         raise ValueError("Expected engine launch-gated flag must be a boolean")
 
-    has_expectations = (
-        any(
-            value is not _EXPECTATION_UNSET
-            for value in (
-                expected_owner_pid,
-                expected_owner_process_start_ticks,
-                expected_owner_boot_id,
-                expected_engine_launch_gated,
-            )
+    def update(slot: AdmissionSlot) -> AdmissionSlot | None:
+        if slot.engine_process_state == ENGINE_PROCESS_ACTIVE:
+            raise ValueError(f"Admission slot {token} still owns an active engine process")
+        expectations = (
+            (expected_owner_pid, slot.owner_pid),
+            (expected_owner_process_start_ticks, slot.process_start_ticks),
+            (expected_owner_boot_id, slot.owner_boot_id),
+            (expected_engine_launch_gated, slot.engine_launch_gated),
         )
-        or require_pending_without_engine_identity
-    )
+        if slot.engine_process_state != ENGINE_PROCESS_PENDING:
+            if require_pending_without_engine_identity or any(
+                expected is not _EXPECTATION_UNSET for expected, _ in expectations
+            ):
+                return None
+            return slot
+        if any(
+            expected is not _EXPECTATION_UNSET and observed != expected
+            for expected, observed in expectations
+        ):
+            return None
+        if require_pending_without_engine_identity and any(
+            value is not None for value in slot.engine_identity
+        ):
+            return None
+        return replace(slot, engine_process_state=ENGINE_PROCESS_IDLE)
 
-    def update(slots: list[AdmissionSlot]) -> tuple[AdmissionSlot | None, bool]:
-        for index, slot in enumerate(slots):
-            if slot.token != token:
-                continue
-            if slot.engine_process_state == ENGINE_PROCESS_ACTIVE:
-                raise ValueError(f"Admission slot {token} still owns an active engine process")
-            if slot.engine_process_state != ENGINE_PROCESS_PENDING:
-                return (None if has_expectations else slot), False
-            if (
-                expected_owner_pid is not _EXPECTATION_UNSET
-                and slot.owner_pid != expected_owner_pid
-            ):
-                return None, False
-            if (
-                expected_owner_process_start_ticks is not _EXPECTATION_UNSET
-                and slot.process_start_ticks != expected_owner_process_start_ticks
-            ):
-                return None, False
-            if (
-                expected_owner_boot_id is not _EXPECTATION_UNSET
-                and slot.owner_boot_id != expected_owner_boot_id
-            ):
-                return None, False
-            if (
-                expected_engine_launch_gated is not _EXPECTATION_UNSET
-                and slot.engine_launch_gated != expected_engine_launch_gated
-            ):
-                return None, False
-            if require_pending_without_engine_identity and any(
-                value is not None
-                for value in (
-                    slot.engine_pid,
-                    slot.engine_pgid,
-                    slot.engine_process_start_ticks,
-                    slot.engine_process_boot_id,
-                )
-            ):
-                return None, False
-            updated = replace(slot, engine_process_state=ENGINE_PROCESS_IDLE)
-            slots[index] = updated
-            return updated, True
-        return None, False
-
-    return AdmissionStore.for_root(root).mutate_all_slots(update)
+    return _update_engine_slot(root, token, update)
 
 
 def clear_slot_engine_process(
@@ -702,37 +665,22 @@ def clear_slot_engine_process(
     next_state: str = ENGINE_PROCESS_IDLE,
 ) -> AdmissionSlot | None:
     resolved_next_state = _inactive_engine_process_state(next_state)
-    if resolved_next_state not in {ENGINE_PROCESS_PENDING, ENGINE_PROCESS_IDLE}:
-        raise ValueError("Cleared engine process state must be pending or idle")
 
-    def update(slots: list[AdmissionSlot]) -> tuple[AdmissionSlot | None, bool]:
-        for index, slot in enumerate(slots):
-            if slot.token != token:
-                continue
-            if expected_pid is not None and slot.engine_pid != int(expected_pid):
-                return None, False
-            if expected_process_start_ticks is not None and slot.engine_process_start_ticks != int(
-                expected_process_start_ticks
-            ):
-                return None, False
-            if (
-                expected_process_boot_id is not _EXPECTATION_UNSET
-                and slot.engine_process_boot_id != expected_process_boot_id
-            ):
-                return None, False
-            updated = replace(
-                slot,
-                engine_process_state=resolved_next_state,
-                engine_pid=None,
-                engine_pgid=None,
-                engine_process_start_ticks=None,
-                engine_process_boot_id=None,
-            )
-            slots[index] = updated
-            return updated, True
-        return None, False
+    def update(slot: AdmissionSlot) -> AdmissionSlot | None:
+        if expected_pid is not None and slot.engine_pid != int(expected_pid):
+            return None
+        if expected_process_start_ticks is not None and slot.engine_process_start_ticks != int(
+            expected_process_start_ticks
+        ):
+            return None
+        if (
+            expected_process_boot_id is not _EXPECTATION_UNSET
+            and slot.engine_process_boot_id != expected_process_boot_id
+        ):
+            return None
+        return _without_engine_identity(slot, resolved_next_state)
 
-    return AdmissionStore.for_root(root).mutate_all_slots(update)
+    return _update_engine_slot(root, token, update)
 
 
 def update_slot_metadata(
@@ -749,28 +697,15 @@ def update_slot_metadata(
     owned: SlotOwnership | None = None,
 ) -> AdmissionSlot | None:
     def update_metadata(slot: AdmissionSlot) -> tuple[AdmissionSlot, AdmissionSlot]:
-        (
-            resolved_owner_pid,
-            owner_start_ticks,
-            owner_boot_id,
-            resolved_engine_process_state,
-        ) = _resolved_slot_ownership(
+        updated = _updated_slot_metadata(
             slot,
-            owner_pid=owner_pid,
-            engine_process_state=engine_process_state,
-            default_owner_pid=slot.owner_pid,
-        )
-        updated = replace(
-            slot,
+            owner_pid=slot.owner_pid if owner_pid is None else owner_pid,
             state=slot.state if state is None else state.strip() or slot.state,
-            queue_id=slot.queue_id if queue_id is None else queue_id.strip(),
-            app_name=slot.app_name if app_name is None else app_name.strip(),
-            task_id=slot.task_id if task_id is None else task_id.strip(),
-            work_dir=slot.work_dir if work_dir is None else _normalize_work_dir_lenient(work_dir),
-            owner_pid=resolved_owner_pid,
-            process_start_ticks=owner_start_ticks,
-            owner_boot_id=owner_boot_id,
-            engine_process_state=resolved_engine_process_state,
+            work_dir=work_dir,
+            queue_id=queue_id,
+            app_name=app_name,
+            task_id=task_id,
+            engine_process_state=engine_process_state,
         )
         return updated, updated
 

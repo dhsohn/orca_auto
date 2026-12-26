@@ -32,6 +32,16 @@ class AdmissionSlot:
     engine_process_start_ticks: int | None = None
     engine_process_boot_id: str | None = None
 
+    @property
+    def engine_identity(self) -> tuple[int | None, int | None, int | None, str | None]:
+        """The entire boot-scoped identity used to compare engine records."""
+        return (
+            self.engine_pid,
+            self.engine_pgid,
+            self.engine_process_start_ticks,
+            self.engine_process_boot_id,
+        )
+
 
 def slot_to_dict(slot: AdmissionSlot) -> dict[str, object]:
     return asdict(slot)
