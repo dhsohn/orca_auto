@@ -55,27 +55,28 @@ def _emit_index_prune(result: JobLocationPruneResult, *, json_output: bool) -> i
     return 0
 
 
+def _index_error(exc: JobLocationIndexError | OSError, *, json_output: bool) -> int:
+    # Both operations fail closed on a damaged index, unreadable root or lock timeout.
+    emit_error(
+        exc,
+        hint="Repair the reported path or job_locations.json before retrying; nothing was written.",
+        json_output=json_output,
+    )
+    return 1
+
+
 def cmd_index_prune(args: argparse.Namespace) -> int:
+    json_output = bool(getattr(args, "json", False))
     try:
         root = resolve_command_config(args).runs_root
     except CommandConfigError as exc:
-        emit_error(exc, hint=exc.hint, json_output=bool(getattr(args, "json", False)))
+        emit_error(exc, hint=exc.hint, json_output=json_output)
         return 1
     try:
         result = prune_job_locations(root, apply=bool(getattr(args, "apply", False)))
     except (JobLocationIndexError, OSError) as exc:
-        # OSError covers an unreadable recorded path, a read-only runs root
-        # and a contended index lock; in every case the index is untouched.
-        emit_error(
-            exc,
-            hint=(
-                "Repair the reported path or job_locations.json before retrying; "
-                "nothing was written."
-            ),
-            json_output=bool(getattr(args, "json", False)),
-        )
-        return 1
-    return _emit_index_prune(result, json_output=bool(getattr(args, "json", False)))
+        return _index_error(exc, json_output=json_output)
+    return _emit_index_prune(result, json_output=json_output)
 
 
 def _index_row_payload(record: JobLocationRecord) -> dict[str, Any]:
@@ -145,23 +146,14 @@ def _emit_index_rebuild(result: JobLocationRebuildResult, *, json_output: bool) 
 def cmd_index_rebuild(args: argparse.Namespace) -> int:
     from orca_auto.orca.job_locations import rebuild_job_location_records
 
+    json_output = bool(getattr(args, "json", False))
     try:
         root = resolve_command_config(args).runs_root
     except CommandConfigError as exc:
-        emit_error(exc, hint=exc.hint, json_output=bool(getattr(args, "json", False)))
+        emit_error(exc, hint=exc.hint, json_output=json_output)
         return 1
     try:
         result = rebuild_job_location_records(root, apply=not bool(getattr(args, "dry_run", False)))
     except (JobLocationIndexError, OSError) as exc:
-        # The walk, the state reads and the single locked rewrite all fail
-        # closed: a damaged index or an unreadable root leaves the file as is.
-        emit_error(
-            exc,
-            hint=(
-                "Repair the reported path or job_locations.json before retrying; "
-                "nothing was written."
-            ),
-            json_output=bool(getattr(args, "json", False)),
-        )
-        return 1
-    return _emit_index_rebuild(result, json_output=bool(getattr(args, "json", False)))
+        return _index_error(exc, json_output=json_output)
+    return _emit_index_rebuild(result, json_output=json_output)
