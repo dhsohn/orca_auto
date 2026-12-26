@@ -12,8 +12,6 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from collections.abc import Callable, Iterator
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +69,19 @@ def _scratch_policy_from_args(args: argparse.Namespace) -> tuple[OrcaScratchPoli
     except ValueError as exc:
         raise _ScratchCommandError(str(exc)) from exc
     return policy, Path(cfg.runtime.allowed_root)
+
+
+def _inspect_configured_scratch(
+    args: argparse.Namespace,
+) -> tuple[OrcaScratchPolicy, Path, list[ScratchWorkspaceReport]]:
+    """Inspect the worker's configured root once for either scratch command."""
+    try:
+        policy, runs_root = _scratch_policy_from_args(args)
+        return policy, runs_root, inspect_scratch_root(policy.root)
+    except (EngineScratchError, OSError) as exc:
+        raise _ScratchCommandError(
+            str(exc), hint="The scratch root is unreadable or unsafe; inspect it by hand."
+        ) from exc
 
 
 def _human_bytes(size: int) -> str:
@@ -150,17 +161,9 @@ def _emit_scratch_list(
 def cmd_scratch_list(args: argparse.Namespace) -> int:
     json_output = bool(getattr(args, "json", False))
     try:
-        policy, _runs_root = _scratch_policy_from_args(args)
-        reports = inspect_scratch_root(policy.root)
+        policy, _runs_root, reports = _inspect_configured_scratch(args)
     except _ScratchCommandError as exc:
         emit_error(exc, hint=exc.hint, json_output=json_output)
-        return 1
-    except (EngineScratchError, OSError) as exc:
-        emit_error(
-            exc,
-            hint="The scratch root is unreadable or unsafe; inspect it by hand.",
-            json_output=json_output,
-        )
         return 1
     return _emit_scratch_list(policy.root, reports, json_output=json_output)
 
@@ -180,13 +183,12 @@ def _clear_targets(
         )
     if all_stale:
         return [report for report in reports if report.state in SCRATCH_REMOVABLE_STATES], []
-    matched = [report for report in reports if report.name == name]
-    if not matched:
+    report = next((item for item in reports if item.name == name), None)
+    if report is None:
         raise _ScratchCommandError(
             f"no scratch workspace named {name!r}",
             hint="Run `orca_auto scratch list` to see workspace names.",
         )
-    report = matched[0]
     if report.state not in SCRATCH_REMOVABLE_STATES:
         return [], [_refusal(report)]
     return [report], []
@@ -199,18 +201,6 @@ def _refusal(report: ScratchWorkspaceReport, reason: str | None = None) -> dict[
         else:
             reason = f"{report.state} entries cannot be removed by this command"
     return {"name": report.name, "state": report.state, "reason": reason}
-
-
-def _remove_each(
-    root: Path,
-    targets: list[ScratchWorkspaceReport],
-    remover: Callable[..., ScratchWorkspaceRemoval],
-) -> Iterator[tuple[ScratchWorkspaceReport, ScratchWorkspaceRemoval | None, str | None]]:
-    for report in targets:
-        try:
-            yield report, remover(root, report.name), None
-        except (EngineScratchError, OSError) as exc:
-            yield report, None, str(exc)
 
 
 def _emit_scratch_clear(
@@ -260,28 +250,21 @@ def _emit_scratch_clear(
 def cmd_scratch_clear(args: argparse.Namespace) -> int:
     json_output = bool(getattr(args, "json", False))
     try:
-        policy, runs_root = _scratch_policy_from_args(args)
-        reports = inspect_scratch_root(policy.root)
+        policy, runs_root, reports = _inspect_configured_scratch(args)
         targets, refused = _clear_targets(args, reports)
     except _ScratchCommandError as exc:
         emit_error(exc, hint=exc.hint, json_output=json_output)
         return 1
-    except (EngineScratchError, OSError) as exc:
-        emit_error(
-            exc,
-            hint="The scratch root is unreadable or unsafe; inspect it by hand.",
-            json_output=json_output,
-        )
-        return 1
+
     removed: list[ScratchWorkspaceRemoval] = []
-    remover = partial(remove_scratch_workspace, durable_root=runs_root)
-    for report, removal, failure in _remove_each(policy.root, targets, remover):
-        if removal is not None:
-            removed.append(removal)
-        else:
-            # The workspace changed between listing and the locked re-check
-            # (for example its owner became live); nothing was removed.
-            refused.append(_refusal(report, failure))
+    for report in targets:
+        try:
+            removed.append(
+                remove_scratch_workspace(policy.root, report.name, durable_root=runs_root)
+            )
+        except (EngineScratchError, OSError) as exc:
+            # A locked re-check can refuse one workspace. Continue with its peers.
+            refused.append(_refusal(report, str(exc)))
     return _emit_scratch_clear(policy.root, removed, refused, json_output=json_output)
 
 

@@ -33,6 +33,7 @@ from orca_auto.core.utils.persistence import (
     now_utc_iso,
     open_pinned_readonly,
 )
+from orca_auto.core.utils.stable_fs import file_version
 
 logger = logging.getLogger(__name__)
 
@@ -151,17 +152,7 @@ def _read_intent(path: Path, *, expected_root: Path) -> dict[str, Any]:
             raise ValueError(f"Snapshot intent is not a small owned regular file: {path}")
         payload = os.read(descriptor, _MAX_INTENT_BYTES + 1)
         after = os.fstat(descriptor)
-        if len(payload) > _MAX_INTENT_BYTES or (
-            before.st_dev,
-            before.st_ino,
-            before.st_size,
-            before.st_mtime_ns,
-        ) != (
-            after.st_dev,
-            after.st_ino,
-            after.st_size,
-            after.st_mtime_ns,
-        ):
+        if len(payload) > _MAX_INTENT_BYTES or file_version(before) != file_version(after):
             raise ValueError(f"Snapshot intent changed while being read: {path}")
     finally:
         os.close(descriptor)

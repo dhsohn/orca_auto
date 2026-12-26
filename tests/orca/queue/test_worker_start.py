@@ -520,6 +520,20 @@ def test_run_reports_startup_failure_and_removes_pid_file(
     assert not worker._pid_file_path().exists()
 
 
+def test_shutdown_error_still_removes_worker_pid(
+    worker: OrcaQueueWorker, preserved_signals: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail_shutdown() -> None:
+        assert worker._pid_file_path().is_file()
+        raise OSError("shutdown failed")
+
+    monkeypatch.setattr(worker, "_shutdown_all", fail_shutdown)
+    with pytest.raises(OSError, match="shutdown failed"):
+        worker.run_once()
+
+    assert not worker._pid_file_path().exists()
+
+
 def test_rejected_attach_terminates_child_and_reports_start_error(
     worker_cfg: AppConfig, queue_root: Path, fake_children: FakeChildren
 ) -> None:

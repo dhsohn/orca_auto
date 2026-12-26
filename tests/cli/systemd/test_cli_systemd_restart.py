@@ -483,6 +483,33 @@ def test_restart_authentication_stays_outside_guard_and_honors_command_policy(
     assert len([command for command in commands if command[:3] == ("sudo", "-n", "systemctl")]) == 3
 
 
+def test_failed_sudo_validation_stops_before_the_restart_guard(capsys: Any) -> None:
+    commands: list[tuple[str, ...]] = []
+
+    def run(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        commands.append(tuple(argv))
+        if argv == ["sudo", "-v"]:
+            return subprocess.CompletedProcess(argv, 7)
+        assert argv[:4] == ["sudo", "-n", "-l", "--"]
+        # Only the first command can be listed without authentication.
+        return subprocess.CompletedProcess(argv, 0 if "reset-failed" in argv else 1)
+
+    result = cli_systemd_restart.cmd_service_restart(
+        Namespace(target_user="alice"),
+        deps=cli_systemd_restart.ServiceRestartDeps(
+            is_root=lambda: False,
+            which=lambda name: f"/usr/bin/{name}",
+            run=run,
+            restart_unit_for_user=lambda *args, **kwargs: "orca_auto-runtime@alice.target",
+            restart_guard=lambda *args, **kwargs: pytest.fail("unexpected admission lock"),
+        ),
+    )
+    assert result == 1
+    assert len(commands) == 3
+    assert commands[-1] == ("sudo", "-v")
+    assert "sudo authentication failed (exit status 7)" in capsys.readouterr().err
+
+
 def test_listing_permission_does_not_override_failed_noninteractive_mutation(capsys: Any) -> None:
     commands: list[tuple[str, ...]] = []
 

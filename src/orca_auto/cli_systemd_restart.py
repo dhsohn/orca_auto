@@ -19,37 +19,19 @@ from orca_auto.cli_systemd_restart_guard import guard_service_restart
 from orca_auto.terminal import emit_error
 
 
-def _sudo_available(*, which: Callable[[str], str | None] = shutil.which) -> bool:
-    return which("sudo") is not None
-
-
-def _restartable_worker_unit(target_user: str) -> str:
-    """Return the ORCA worker that must reload code after a target restart."""
-    return dict(cli_systemd_units.service_units_for_user(target_user))["worker"]
-
-
-def _require_current_restart_unit(
-    target_user: str,
-    *,
-    run: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
-) -> None:
-    required_unit = dict(cli_systemd_units.service_units_for_user(target_user))["engines"]
-    if cli_systemd_units.unit_load_state(required_unit, run=run) != "not-found":
-        return
-    raise ValueError(
-        "required systemd units are not installed: "
-        f"{required_unit}. Rerun the installer for this checkout: "
-        f"orca_auto systemd install --user {target_user} --repo <repo>"
-    )
-
-
 def _restart_unit_for_user(
     target_user: str,
     *,
     run: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
 ) -> str:
-    _require_current_restart_unit(target_user, run=run)
     units_by_role = dict(cli_systemd_units.service_units_for_user(target_user))
+    required_unit = units_by_role["engines"]
+    if cli_systemd_units.unit_load_state(required_unit, run=run) == "not-found":
+        raise ValueError(
+            "required systemd units are not installed: "
+            f"{required_unit}. Rerun the installer for this checkout: "
+            f"orca_auto systemd install --user {target_user} --repo <repo>"
+        )
 
     def enabled_state(label: str) -> str | None:
         return cli_systemd_units.query_systemctl("is-enabled", units_by_role[label], run=run)
@@ -61,7 +43,52 @@ def _restart_unit_for_user(
             == "active"
         ),
     )
-    return units_by_role["runtime"] if mode == "full" else units_by_role["engines"]
+    return units_by_role["runtime"] if mode == "full" else required_unit
+
+
+@dataclass(frozen=True)
+class _RestartStep:
+    title: str
+    command: tuple[str, ...]
+
+
+def _restart_steps(unit: str, worker_unit: str) -> tuple[_RestartStep, ...]:
+    """Use the same ordered commands for sudo policy checks and the guarded restart."""
+    return (
+        _RestartStep(
+            f"Resetting service failure state for {worker_unit}",
+            ("systemctl", "reset-failed", worker_unit),
+        ),
+        _RestartStep(f"Restarting {unit}", ("systemctl", "restart", unit)),
+        # Restarting a target leaves its already-running ORCA worker on the old runtime.
+        _RestartStep(f"Restarting {worker_unit}", ("systemctl", "restart", worker_unit)),
+    )
+
+
+def _authenticate_restart(
+    steps: tuple[_RestartStep, ...],
+    *,
+    run: Callable[..., subprocess.CompletedProcess[Any]],
+) -> None:
+    """Authenticate before taking the admission lock, honoring scoped NOPASSWD rules."""
+    try:
+        for step in steps:
+            listed = run(
+                ["sudo", "-n", "-l", "--", *step.command],
+                check=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            if listed.returncode == 0:
+                continue
+            # Prompt at most once. Each mutation still has to succeed with sudo -n.
+            rc = run(["sudo", "-v"], check=False).returncode
+            if rc != 0:
+                raise ValueError(f"sudo authentication failed (exit status {rc})")
+            return
+    except OSError as exc:
+        raise ValueError(f"sudo authentication failed: {exc}") from exc
 
 
 @dataclass(frozen=True)
@@ -87,7 +114,7 @@ def cmd_service_restart(args: argparse.Namespace, *, deps: ServiceRestartDeps | 
         emit_error("systemctl is not available in this environment")
         return 1
     use_sudo = not is_root()
-    if use_sudo and not _sudo_available(which=which):
+    if use_sudo and which("sudo") is None:
         emit_error("sudo is required to restart system services; rerun as root")
         return 1
 
@@ -96,50 +123,13 @@ def cmd_service_restart(args: argparse.Namespace, *, deps: ServiceRestartDeps | 
     )
     try:
         unit = restart_unit_for_user(target_user, run=run)
-        worker_unit = _restartable_worker_unit(target_user)
+        worker_unit = dict(cli_systemd_units.service_units_for_user(target_user))["worker"]
+        steps = _restart_steps(unit, worker_unit)
+        if use_sudo:
+            _authenticate_restart(steps, run=run)
     except ValueError as exc:
         emit_error(exc)
         return 1
-
-    if use_sudo:
-        # Authenticate before blocking admission. Mutation commands must not
-        # prompt while the worker is waiting for the admission store lock.
-        try:
-            # Check the actual commands, not an unrelated "true" command or
-            # sudo's global verifypw policy. Scoped NOPASSWD rules can allow
-            # these commands even when credential validation needs a password.
-            commands = (
-                ("systemctl", "reset-failed", worker_unit),
-                ("systemctl", "restart", unit),
-                ("systemctl", "restart", worker_unit),
-            )
-            listed = all(
-                run(
-                    ["sudo", "-n", "-l", "--", *command],
-                    check=False,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                ).returncode
-                == 0
-                for command in commands
-            )
-            authenticated = (
-                subprocess.CompletedProcess(["sudo", "-n", "-l"], 0)
-                if listed
-                else run(["sudo", "-v"], check=False)
-            )
-        except OSError as exc:
-            emit_error(f"sudo authentication failed: {exc}")
-            return 1
-        if authenticated.returncode != 0:
-            emit_error(f"sudo authentication failed (exit status {authenticated.returncode})")
-            return 1
-
-    def mutation_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
-        if use_sudo and argv[0] == "sudo":
-            argv = [argv[0], "-n", *argv[1:]]
-        return run(argv, **kwargs)
 
     force = bool(getattr(args, "force", False))
     if force:
@@ -153,7 +143,7 @@ def cmd_service_restart(args: argparse.Namespace, *, deps: ServiceRestartDeps | 
     try:
         with guard:
             mutation_started = True
-            failed = _restart_selected_units(unit, worker_unit, use_sudo=use_sudo, run=mutation_run)
+            failed = _restart_selected_units(steps, use_sudo=use_sudo, run=run)
             if failed is None:
                 return 0
             emit_error(f"{failed} failed. Some services may have changed; check service status.")
@@ -174,28 +164,23 @@ def cmd_service_restart(args: argparse.Namespace, *, deps: ServiceRestartDeps | 
 
 
 def _restart_selected_units(
-    unit: str,
-    worker_unit: str,
+    steps: tuple[_RestartStep, ...],
     *,
     use_sudo: bool,
     run: Callable[..., subprocess.CompletedProcess[Any]],
 ) -> str | None:
     """Run the restart steps in order; return the first failed step's description."""
-    steps: list[tuple[str, tuple[str, ...]]] = [
-        (
-            f"Resetting service failure state for {worker_unit}",
-            ("systemctl", "reset-failed", worker_unit),
-        ),
-        (f"Restarting {unit}", ("systemctl", "restart", unit)),
-        # Restarting a target does not reload its already-running ORCA worker.
-        # Restart the service explicitly so the selected runtime reaches the process.
-        (f"Restarting {worker_unit}", ("systemctl", "restart", worker_unit)),
-    ]
-    for title, command in steps:
-        print(title)
-        rc = cli_systemd_units.run_command(command, use_sudo=use_sudo, run=run)
+
+    def mutation_run(argv: tuple[str, ...], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+        if use_sudo and argv[0] == "sudo":
+            return run(["sudo", "-n", *argv[1:]], **kwargs)
+        return run(argv, **kwargs)
+
+    for step in steps:
+        print(step.title)
+        rc = cli_systemd_units.run_command(step.command, use_sudo=use_sudo, run=mutation_run)
         if rc != 0:
-            return f"`{' '.join(command)}` (exit status {rc})"
+            return f"`{' '.join(step.command)}` (exit status {rc})"
 
     print("Restart requested successfully.")
     print("Check status with: orca_auto service status")

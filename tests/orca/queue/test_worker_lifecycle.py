@@ -160,6 +160,28 @@ def test_rejected_attach_stops_child_then_marks_selected_generation_then_release
     assert list_job_location_records(tmp_path) == []
 
 
+def test_rejected_attach_does_not_repeat_cleanup_if_release_fails(
+    tmp_path: Path, worker: OrcaQueueWorker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = enqueue_entry(tmp_path, _entry(tmp_path))
+    process = FakeManagedProcess()
+    attempts: list[str] = []
+
+    def failed_release(token: str) -> None:
+        attempts.append(token)
+        raise OSError("release failed")
+
+    monkeypatch.setattr(worker_mod, "terminate_process_group", lambda _process: True)
+    monkeypatch.setattr(worker, "_start_background_process", lambda **_kwargs: process)
+    monkeypatch.setattr(worker, "_release_admission_slot", failed_release)
+    with pytest.raises(OSError, match="release failed"):
+        worker._start_job(tmp_path, entry, admission_token="slot-reaped")
+
+    assert attempts == ["slot-reaped"]
+    row = _row(tmp_path, entry.queue_id)
+    assert row is not None and row.error == "admission_slot_missing"
+
+
 def test_running_record_failure_does_not_untrack_started_child(
     tmp_path: Path,
     worker: OrcaQueueWorker,

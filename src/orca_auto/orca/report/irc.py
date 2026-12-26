@@ -23,17 +23,16 @@ from ..parser import OrcaResult
 from ..route_rules import RouteFacts
 from .attempts import (
     AttemptReportRow,
+    attempt_chain_section,
     attempt_dicts,
     attempt_report_rows,
     attempts_metric_card,
-    attempts_table_html,
     latest_frequency_evidence,
     latest_optimization_progress,
     parse_attempt_output,
-    terminal_actions_html,
     with_details,
 )
-from .modes import mode_section_html
+from .modes import vibrational_summary_section
 from .path import (
     IrcPathPoint,
     PathPoint,
@@ -243,7 +242,7 @@ def irc_report_component(
         if opt_html:
             sections.append((_optimization_section_title(data), opt_html))
     if data.mode_summaries:
-        sections.append(("Vibrational summary", mode_section_html(data.mode_summaries, None)))
+        sections.append(vibrational_summary_section(data.mode_summaries))
     chart = _irc_path_chart_svg(data) or (
         '<p class="muted">No IRC path-summary points were parsed from the final output.</p>'
     )
@@ -257,10 +256,7 @@ def irc_report_component(
     if iteration_html:
         sections.append(("IRC iterations", iteration_html))
     if is_primary:
-        attempts_html = attempts_table_html(data.attempts, "Detail") + terminal_actions_html(
-            data.attempts
-        )
-        sections.append(("Attempt chain", attempts_html))
+        sections.append(attempt_chain_section(data.attempts))
     formula_text = f" &#183; {html.escape(data.formula)}" if data.formula else ""
     version_text = f" &#183; ORCA {html.escape(data.orca_version)}" if data.orca_version else ""
     return ReportComponent(

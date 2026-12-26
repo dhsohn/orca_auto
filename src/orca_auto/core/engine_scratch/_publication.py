@@ -164,16 +164,9 @@ def _prepare_publication_temp(
         os.fsync(destination_fd)
         after = os.fstat(source_fd)
         if (
-            before.st_dev,
-            before.st_ino,
-            before.st_size,
-            before.st_mtime_ns,
-        ) != (
-            after.st_dev,
-            after.st_ino,
-            after.st_size,
-            after.st_mtime_ns,
-        ) or copied != after.st_size:
+            stable_fs.file_version(before) != stable_fs.file_version(after)
+            or copied != after.st_size
+        ):
             raise EngineScratchError(f"engine scratch artifact changed while published: {source}")
         os.close(destination_fd)
         destination_fd = None

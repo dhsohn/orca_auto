@@ -23,7 +23,7 @@ from ..state_reading import (
     verified_generation_artifact_target,
 )
 from ..statuses import TERMINAL_RUN_STATUS_VALUES, AnalyzerStatus, RunStatus
-from ..types import RunState
+from ..types import RunFinalResult, RunState
 from .models import TerminalReplayWorkItem
 from .terminal_marker import (
     StateGenerationFingerprint,
@@ -215,6 +215,61 @@ def _closed_predecessor(job_dir: Path, state: RunState, item: TerminalReplayWork
     )
 
 
+def _verified_replay_execution(
+    job_dir: Path, state: RunState, replay: TerminalReplayWorkItem
+) -> tuple[RunState | None, bool]:
+    """Return the bound execution's outcome and whether it belongs to a closed predecessor."""
+    if state.get("job_id") != replay.task_id or (
+        replay.recorded_run_id and replay.recorded_run_id != state.get("run_id")
+    ):
+        raise RuntimeError("ORCA terminal replay does not match the queued execution")
+    predecessor = _closed_predecessor(job_dir, state, replay)
+    if not predecessor and (
+        state.get("selected_inp") != replay.selected_inp
+        or state.get("execution_provenance") != replay.execution_provenance
+    ):
+        raise RuntimeError("ORCA terminal replay does not match the queued execution")
+    execution = generation_terminal_state(
+        job_dir,
+        state,
+        queue_id=replay.queue_id,
+        queue_generation=state["queue_generation"] if predecessor else replay.queue_generation,
+    )
+    return execution, predecessor
+
+
+def _require_unbound_generation(job_dir: Path, replay: TerminalReplayWorkItem) -> None:
+    # Never use a missing or unbound root to overwrite a bound generation.
+    target = verified_generation_artifact_target(
+        job_dir,
+        {
+            "selected_inp": replay.selected_inp,
+            "execution_provenance": replay.execution_provenance,
+        },
+    )
+    if target is not None:
+        prior = read_run_state(target[0])
+        if prior.state is not None and prior.state.get("queue_generation"):
+            raise RuntimeError("Bound ORCA execution lacks a matching root identity")
+
+
+def _interrupted_run_result(
+    state: RunState, status: RunStatus, reason: str
+) -> tuple[str, RunFinalResult]:
+    """A recorded outcome wins over a late cancellation or child exit error."""
+    result = state.get("final_result")
+    if isinstance(result, dict):
+        recorded = str(result.get("status") or "").strip()
+        if recorded in TERMINAL_RUN_STATUS_VALUES:
+            return recorded, result
+    return status.value, build_final_result(
+        status=status,
+        analyzer_status=AnalyzerStatus.INCOMPLETE,
+        reason=reason,
+        last_out_path=last_out_path_from_state(state),
+    )
+
+
 def confirm_completed_run_state(
     job_dir: Path, item: TerminalReplayWorkItem
 ) -> tuple[str | None, str | None]:
@@ -261,24 +316,7 @@ def _record_terminal_run_state(
             observed_state=observed_state,
         )
         if state is not None and replay is not None and state.get("queue_generation"):
-            if state.get("job_id") != replay.task_id or (
-                replay.recorded_run_id and replay.recorded_run_id != state.get("run_id")
-            ):
-                raise RuntimeError("ORCA terminal replay does not match the queued execution")
-            predecessor = _closed_predecessor(job_dir, state, replay)
-            if not predecessor and (
-                state.get("selected_inp") != replay.selected_inp
-                or state.get("execution_provenance") != replay.execution_provenance
-            ):
-                raise RuntimeError("ORCA terminal replay does not match the queued execution")
-            execution = generation_terminal_state(
-                job_dir,
-                state,
-                queue_id=replay.queue_id,
-                queue_generation=state["queue_generation"]
-                if predecessor
-                else replay.queue_generation,
-            )
+            execution, predecessor = _verified_replay_execution(job_dir, state, replay)
             if execution is not None:
                 if predecessor:
                     # The child stopped before starting another execution. The
@@ -303,21 +341,12 @@ def _record_terminal_run_state(
                     raise RuntimeError("ORCA terminal report publication is not ready")
                 return execution.get("run_id"), execution["status"]
         elif replay is not None and replay.execution_provenance:
-            # Never use a missing or unbound root to overwrite a bound generation.
-            target = verified_generation_artifact_target(
-                job_dir,
-                {
-                    "selected_inp": replay.selected_inp,
-                    "execution_provenance": replay.execution_provenance,
-                },
-            )
-            if target is not None:
-                prior = read_run_state(target[0])
-                if prior.state is not None and prior.state.get("queue_generation"):
-                    raise RuntimeError("Bound ORCA execution lacks a matching root identity")
+            _require_unbound_generation(job_dir, replay)
+
         if status == RunStatus.COMPLETED:
-            if state is not None and terminal_status_from_run_state(state):
-                return state.get("run_id") or None, terminal_status_from_run_state(state)
+            terminal_status = terminal_status_from_run_state(state)
+            if state is not None and terminal_status:
+                return state.get("run_id") or None, terminal_status
             raise RuntimeError("terminal run state is not ready for the completed queue entry")
         if state is None:
             selected_text = str(selected_inp or "").strip()
@@ -335,31 +364,10 @@ def _record_terminal_run_state(
             # replace their captured source identities.
             state["execution_provenance"] = dict(execution_provenance)
         run_id = str(state.get("run_id") or "").strip() or None
-        final_result = state.get("final_result")
-        if isinstance(final_result, dict):
-            existing_status = str(final_result.get("status") or "").strip()
-            if existing_status in TERMINAL_RUN_STATUS_VALUES:
-                # A real terminal outcome was already recorded (e.g. the run finished
-                # just before cancellation landed); do not clobber it, and report the
-                # real status so the queue entry is reconciled to what actually
-                # happened instead of being mislabeled with the requested status.
-                finalize_state(
-                    job_dir,
-                    state,
-                    status=existing_status,
-                    final_result=final_result,
-                )
-                write_report_files(job_dir, state)
-                return run_id, existing_status
-        terminal_result = build_final_result(
-            status=status,
-            analyzer_status=AnalyzerStatus.INCOMPLETE,
-            reason=reason,
-            last_out_path=last_out_path_from_state(state),
-        )
-        finalize_state(job_dir, state, status=status, final_result=terminal_result)
+        resolved_status, final_result = _interrupted_run_result(state, status, reason)
+        finalize_state(job_dir, state, status=resolved_status, final_result=final_result)
         write_report_files(job_dir, state)
-        return run_id, status.value
+        return run_id, resolved_status
 
 
 def record_cancelled_run_state(

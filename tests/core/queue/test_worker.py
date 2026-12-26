@@ -715,8 +715,9 @@ def test_worker_pid_file_handles_live_stale_dead_missing_and_invalid_pids(
     assert pid_path.read_text(encoding="utf-8") == "not-a-pid\n"
 
 
-def test_run_once_reports_startup_failure_and_removes_pid_file(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("once", [False, True], ids=["continuous", "once"])
+def test_worker_reports_startup_failure_and_cleans_up(
+    once: bool, preserved_signals: None, caplog: pytest.LogCaptureFixture
 ) -> None:
     from orca_auto.core.queue.worker import loop as loop_mod
 
@@ -735,7 +736,8 @@ def test_run_once_reports_startup_failure_and_removes_pid_file(
             return "idle"
 
     with caplog.at_level("ERROR", logger=loop_mod.LOGGER.name):
-        assert _Loop(max_concurrent=1, poll_interval_seconds=0).run_once() == 1
+        loop = _Loop(max_concurrent=1, poll_interval_seconds=0)
+        assert (loop.run_once() if once else loop.run()) == 1
     assert events == ["before", "after"]
     assert [r.getMessage() for r in caplog.records] == [
         "Queue worker startup failed: admission lock held by service restart"

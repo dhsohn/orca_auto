@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -149,6 +150,30 @@ def test_replay_refuses_conflicting_generation_without_rewriting_evidence(runnin
     with pytest.raises(RuntimeError, match="conflicts|Conflicting"):
         settlement.prepare(item)
     assert before == (generation.read_bytes(), state_path(job_dir).read_bytes())
+    assert not (out.parent / "machine.json").exists()
+
+
+@pytest.mark.parametrize(
+    "mismatch",
+    [
+        {"recorded_run_id": "different-run"},
+        {"selected_inp": "other.inp"},
+        {"execution_provenance": None},
+    ],
+)
+def test_replay_checks_queue_identity_before_republishing_a_committed_result(running_sp, mismatch):
+    worker, entry, job_dir, current, result, out = running_sp
+    state.finalize_state(job_dir, current, status="completed", final_result=result)
+    assert adapter.mark_failed(worker.queue_root, entry.queue_id, error="exit_code=1")
+    row = adapter.get_entry_by_id(worker.queue_root, entry.queue_id)
+    item = settlement.work_item_for_row(worker.queue_root, row)
+    files = (state_path(job_dir), state_path(out.parent))
+    before = [path.read_bytes() for path in files]
+
+    with pytest.raises(RuntimeError, match="does not match the queued execution"):
+        settlement.prepare(replace(item, **mismatch))
+
+    assert [path.read_bytes() for path in files] == before
     assert not (out.parent / "machine.json").exists()
 
 

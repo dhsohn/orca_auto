@@ -227,6 +227,7 @@ def _select_replay_generation_owners(
     previous_statuses: Mapping[str, str],
     pending_replays: dict[str, TerminalReplayWorkItem],
     replay_state: OrcaWorkerReplayState,
+    fenced_reaction_keys: frozenset[str],
 ) -> tuple[set[str], dict[str, str], set[str]]:
     generation_rows: dict[str, list[ReactionGenerationRow]] = {}
     current_generation_keys: set[str] = set()
@@ -295,6 +296,17 @@ def _select_replay_generation_owners(
             superseded_generation_keys.update(
                 row.owner for row in rows if not row.new_since_previous_poll
             )
+    # Publish the complete owner maps before replay can raise. A live job keeps
+    # its previous owner even when its row has disappeared from the queue.
+    if fenced_reaction_keys:
+        latest_generation_by_reaction.update(
+            (key, owner) for key, owner in previous_owners.items() if key in fenced_reaction_keys
+        )
+        latest_owner_active.update(
+            (key, active)
+            for key, active in previous_owner_active.items()
+            if key in fenced_reaction_keys
+        )
     replay_state.generation_owners = latest_generation_by_reaction
     replay_state.generation_owner_active = latest_owner_active
     return current_generation_keys, latest_generation_by_reaction, superseded_generation_keys
@@ -448,17 +460,6 @@ def _retry_terminal_replays_without_queue_entries(
             pending_replays.pop(key, None)
 
 
-@dataclass(frozen=True)
-class _FencedReplaySnapshot:
-    pending_replays: dict[str, TerminalReplayWorkItem]
-    reconcile_statuses: dict[str, str]
-    retry_keys: set[str]
-    stalled_replay_keys: set[str]
-    blocked_marker_keys: set[str]
-    generation_owners: dict[str, str]
-    generation_owner_active: dict[str, bool]
-
-
 def _fenced_queue_ids(
     after_entries: list[QueueEntry],
     pending_replays: Mapping[str, TerminalReplayWorkItem],
@@ -475,37 +476,6 @@ def _fenced_queue_ids(
     return queue_ids
 
 
-def _snapshot_fenced_replay_state(
-    replay_state: OrcaWorkerReplayState,
-    fenced_queue_ids: set[str],
-    fenced_reaction_keys: frozenset[str],
-) -> _FencedReplaySnapshot:
-    cursor = replay_state.reconcile_statuses or {}
-    return _FencedReplaySnapshot(
-        pending_replays={
-            queue_id: item
-            for queue_id, item in replay_state.pending_replays.items()
-            if queue_id in fenced_queue_ids or item.reaction_key in fenced_reaction_keys
-        },
-        reconcile_statuses={
-            queue_id: cursor[queue_id] for queue_id in fenced_queue_ids if queue_id in cursor
-        },
-        retry_keys=fenced_queue_ids & replay_state.retry_keys,
-        stalled_replay_keys=fenced_queue_ids & replay_state.stalled_replay_keys,
-        blocked_marker_keys=fenced_queue_ids & replay_state.blocked_marker_keys,
-        generation_owners={
-            key: owner
-            for key, owner in replay_state.generation_owners.items()
-            if key in fenced_reaction_keys
-        },
-        generation_owner_active={
-            key: active
-            for key, active in replay_state.generation_owner_active.items()
-            if key in fenced_reaction_keys
-        },
-    )
-
-
 def _filter_unfenced_after_entries(
     after_entries: list[QueueEntry],
     fenced_reaction_keys: frozenset[str],
@@ -519,43 +489,23 @@ def _filter_unfenced_after_entries(
     return unfenced
 
 
-def _restore_fenced_replay_state(
-    replay_state: OrcaWorkerReplayState,
-    snapshot: _FencedReplaySnapshot,
+def _carry_fenced_statuses(
+    after_statuses: dict[str, str],
     fenced_queue_ids: set[str],
     before_statuses: Mapping[str, str],
     previous_statuses: Mapping[str, str],
     after_entries: list[QueueEntry],
-    after_statuses: dict[str, str],
-    retry_keys: set[str],
-    pending_replays: dict[str, TerminalReplayWorkItem],
 ) -> None:
+    """Keep the last observation so the worker can still see a transition after release."""
     after_by_id = {entry.queue_id: entry.status.value for entry in after_entries}
-    merged_statuses = dict(after_statuses)
     for queue_id in fenced_queue_ids:
         carried = (
-            snapshot.reconcile_statuses.get(queue_id)
-            or previous_statuses.get(queue_id)
+            previous_statuses.get(queue_id)
             or before_statuses.get(queue_id)
             or after_by_id.get(queue_id)
         )
         if carried is not None:
-            merged_statuses[queue_id] = carried
-    replay_state.reconcile_statuses = merged_statuses
-    replay_state.retry_keys = (retry_keys - fenced_queue_ids) | snapshot.retry_keys
-    replay_state.stalled_replay_keys = (replay_state.stalled_replay_keys - fenced_queue_ids) | (
-        snapshot.stalled_replay_keys
-    )
-    replay_state.blocked_marker_keys = (replay_state.blocked_marker_keys - fenced_queue_ids) | (
-        snapshot.blocked_marker_keys
-    )
-    for queue_id, item in snapshot.pending_replays.items():
-        pending_replays[queue_id] = item
-    replay_state.pending_replays = pending_replays
-    for reaction_key, owner in snapshot.generation_owners.items():
-        replay_state.generation_owners[reaction_key] = owner
-    for reaction_key, active in snapshot.generation_owner_active.items():
-        replay_state.generation_owner_active[reaction_key] = active
+            after_statuses[queue_id] = carried
 
 
 def reconcile_terminal_replays(
@@ -587,55 +537,46 @@ def reconcile_terminal_replays(
     fenced_queue_ids = _fenced_queue_ids(
         after_entries, replay_state.pending_replays, fenced_reaction_keys
     )
-    fenced_snapshot = (
-        _snapshot_fenced_replay_state(replay_state, fenced_queue_ids, fenced_reaction_keys)
-        if fenced_reaction_keys
-        else None
-    )
-    after_entries_active = (
+    unfenced_entries = (
         _filter_unfenced_after_entries(after_entries, fenced_reaction_keys)
         if fenced_reaction_keys
         else after_entries
     )
-    pending_replays = dict(replay_state.pending_replays)
-    if fenced_reaction_keys:
-        for queue_id in list(pending_replays):
-            item = pending_replays[queue_id]
-            if queue_id in fenced_queue_ids or item.reaction_key in fenced_reaction_keys:
-                pending_replays.pop(queue_id)
+    # Keep the original map until the cursor advances. An item can remain
+    # fenced even after its queue row disappears.
+    pending_replays = {
+        key: item
+        for key, item in replay_state.pending_replays.items()
+        if key not in fenced_queue_ids
+    }
+    fenced_retries = replay_state.retry_keys & fenced_queue_ids
+    fenced_blocked = replay_state.blocked_marker_keys & fenced_queue_ids
+    fenced_stalled = replay_state.stalled_replay_keys & fenced_queue_ids
     collected_blocked_marker_keys = _collect_durable_terminal_replays(
         queue_root,
-        after_entries_active,
+        unfenced_entries,
         pending_replays,
         replay_state.blocked_marker_keys,
     )
-    if fenced_snapshot is not None:
-        replay_state.blocked_marker_keys = (
-            collected_blocked_marker_keys | fenced_snapshot.blocked_marker_keys
-        )
-    else:
-        replay_state.blocked_marker_keys = collected_blocked_marker_keys
+    # Preserve warnings for fenced rows even if the rest of this pass fails.
+    replay_state.blocked_marker_keys = collected_blocked_marker_keys | fenced_blocked
     superseded_replay_keys = _drop_superseded_terminal_replays(pending_replays)
 
     current_generation_keys, latest_generation_by_reaction, superseded_generation_keys = (
         _select_replay_generation_owners(
-            after_entries_active,
+            unfenced_entries,
             before_statuses,
             previous_statuses,
             pending_replays,
             replay_state,
+            fenced_reaction_keys,
         )
     )
-    if fenced_snapshot is not None:
-        for reaction_key, owner in fenced_snapshot.generation_owners.items():
-            replay_state.generation_owners[reaction_key] = owner
-        for reaction_key, active in fenced_snapshot.generation_owner_active.items():
-            replay_state.generation_owner_active[reaction_key] = active
 
-    after_statuses, retry_keys, replay_state.stalled_replay_keys = _replay_current_terminal_entries(
+    after_statuses, retry_keys, stalled_keys = _replay_current_terminal_entries(
         cfg,
         queue_root,
-        after_entries_active,
+        unfenced_entries,
         before_statuses,
         previous_statuses,
         replay_state.retry_keys,
@@ -652,22 +593,24 @@ def reconcile_terminal_replays(
         latest_generation_by_reaction,
     )
 
-    if fenced_snapshot is not None:
-        _restore_fenced_replay_state(
-            replay_state,
-            fenced_snapshot,
-            fenced_queue_ids,
-            before_statuses,
-            previous_statuses,
-            after_entries,
-            after_statuses,
-            retry_keys,
-            pending_replays,
+    if fenced_queue_ids:
+        _carry_fenced_statuses(
+            after_statuses, fenced_queue_ids, before_statuses, previous_statuses, after_entries
         )
-    else:
-        replay_state.pending_replays = pending_replays
-        replay_state.reconcile_statuses = after_statuses
-        replay_state.retry_keys = retry_keys
+        pending_replays.update(
+            (key, item)
+            for key, item in replay_state.pending_replays.items()
+            if key in fenced_queue_ids
+        )
+        retry_keys = (retry_keys - fenced_queue_ids) | fenced_retries
+        stalled_keys = (stalled_keys - fenced_queue_ids) | fenced_stalled
+        replay_state.blocked_marker_keys = (
+            collected_blocked_marker_keys - fenced_queue_ids
+        ) | fenced_blocked
+    replay_state.pending_replays = pending_replays
+    replay_state.reconcile_statuses = after_statuses
+    replay_state.retry_keys = retry_keys
+    replay_state.stalled_replay_keys = stalled_keys
 
 
 __all__ = ["reconcile_terminal_replays"]

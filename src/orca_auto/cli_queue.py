@@ -58,6 +58,23 @@ _QUEUE_RAIL_GLYPH = "▎"
 _QUEUE_RAIL = _QUEUE_RAIL_GLYPH + " "
 
 
+def _queue_title(active_simulations: int, max_width: int | None) -> str:
+    """Fit the longest heading that leaves room for the active count."""
+    active = f"{int(active_simulations)} active"
+    for heading in ("orca_auto queue", "queue"):
+        plain = f"{_QUEUE_RAIL}{heading}   {active}"
+        if max_width is None or terminal_table.display_width(plain) <= max_width:
+            return (
+                terminal.paint(_QUEUE_RAIL, terminal.CYAN)
+                + terminal.paint(heading, terminal.BOLD)
+                + "   "
+                + terminal.paint(active, terminal.BOLD)
+            )
+    return terminal.paint(
+        terminal_table.truncate(active, max_width=max(0, max_width or 0)), terminal.BOLD
+    )
+
+
 def _queue_header_band_lines(
     display_rows: Sequence[dict[str, Any]],
     *,
@@ -75,36 +92,7 @@ def _queue_header_band_lines(
         text = f"{terminal.status_icon(representative)} {count} {label}"
         segments.append((text, terminal.status_color(representative)))
 
-    active_plain = f"{int(active_simulations)} active"
-    title_candidates = (
-        (
-            terminal.paint(_QUEUE_RAIL, terminal.CYAN)
-            + terminal.paint("orca_auto queue", terminal.BOLD)
-            + "   "
-            + terminal.paint(active_plain, terminal.BOLD),
-            f"{_QUEUE_RAIL}orca_auto queue   {active_plain}",
-        ),
-        (
-            terminal.paint(_QUEUE_RAIL, terminal.CYAN)
-            + terminal.paint("queue", terminal.BOLD)
-            + "   "
-            + terminal.paint(active_plain, terminal.BOLD),
-            f"{_QUEUE_RAIL}queue   {active_plain}",
-        ),
-        (terminal.paint(active_plain, terminal.BOLD), active_plain),
-    )
-    title = next(
-        (
-            styled
-            for styled, plain in title_candidates
-            if max_width is None or terminal_table.display_width(plain) <= max_width
-        ),
-        terminal.paint(
-            terminal_table.truncate(active_plain, max_width=max(0, max_width or 0)),
-            terminal.BOLD,
-        ),
-    )
-    lines = [title]
+    lines = [_queue_title(active_simulations, max_width)]
     if segments:
         rows: list[list[tuple[str, str | None]]] = []
         current: list[tuple[str, str | None]] = []
@@ -138,15 +126,6 @@ def _queue_header_band_lines(
     return lines
 
 
-def _emit_queue_list_clear(payload: dict[str, Any], *, json_output: bool) -> int:
-    if json_output:
-        emit_json(payload)
-        return 0
-    for line in queue_clear_lines(payload):
-        print(line)
-    return 0
-
-
 def _print_queue_list_text(*, payload: dict[str, Any]) -> int:
     tty = _layout_interactive()
     term_width = terminal_table.terminal_max_width()
@@ -170,28 +149,16 @@ def _print_queue_list_text(*, payload: dict[str, Any]) -> int:
             print(note)
         return 0
 
-    # Each data row is tinted by its status. On a non-TTY paint is a no-op, so
-    # pipes and scripts get the plain table.
-    if not tty:
-        print(terminal.paint(table.header, terminal.BOLD))
-        print(table.divider)
-        for item, line in zip(table.activities, table.rows, strict=True):
-            color = terminal.status_color(item.get("status"))
-            print(terminal.paint(line, color) if color else line)
-        for note in table.notes:
-            print(note)
-        return 0
-
-    # On a TTY each row gains a status-colored left rail; the header and divider
-    # are padded to match. If the table could not shrink far enough for the rail
-    # (a very narrow terminal leaves it at its column floor), the rail would push
-    # the block past the edge, so drop the rail rather than forcing a wrap.
+    # A pipe with FORCE_COLOR keeps the plain layout. A narrow TTY can
+    # also omit the rail when the table has already reached its column floor.
     rail_width = terminal_table.display_width(_QUEUE_RAIL)
-    table_width = terminal_table.display_width(table.divider)
-    show_rail = term_width is None or table_width + rail_width <= term_width
+    show_rail = tty and (
+        term_width is None or terminal_table.display_width(table.divider) + rail_width <= term_width
+    )
     gutter = " " * rail_width if show_rail else ""
     print(gutter + terminal.paint(table.header, terminal.BOLD))
-    print(gutter + terminal.paint(table.divider, terminal.DIM))
+    divider = terminal.paint(table.divider, terminal.DIM) if tty else table.divider
+    print(gutter + divider)
     for item, line in zip(table.activities, table.rows, strict=True):
         color = terminal.status_color(item.get("status"))
         body = terminal.paint(line, color) if color else line
@@ -201,13 +168,6 @@ def _print_queue_list_text(*, payload: dict[str, Any]) -> int:
     for note in table.notes:
         print(gutter + note)
     return 0
-
-
-def _emit_queue_list_once(payload: dict[str, Any], *, json_output: bool) -> int:
-    if json_output:
-        emit_json(payload)
-        return 0
-    return _print_queue_list_text(payload=payload)
 
 
 def cmd_queue_list(args: Any) -> int:
@@ -220,33 +180,26 @@ def cmd_queue_list(args: Any) -> int:
         return 1
 
     limit = int(getattr(args, "limit", 0) or 0)
-    if normalize_text(getattr(args, "action", None)).lower() == "clear":
-        if getattr(args, "status", None) or limit != 0:
-            emit_error(
-                "`orca_auto queue list clear` does not support --status/--limit filters.",
-                json_output=json_output,
-            )
-            return 1
-        try:
-            clear_payload = clear_activities(config_path=config.path, runs_root=config.runs_root)
-        except _QUEUE_STATE_ERRORS as exc:
-            emit_error(
-                exc,
-                hint="Check the config path and repair the reported state file before retrying.",
-                json_output=json_output,
-            )
-            return 1
-        return _emit_queue_list_clear(clear_payload, json_output=json_output)
+    clear = normalize_text(getattr(args, "action", None)).lower() == "clear"
+    statuses = getattr(args, "status", None) or ()
+    if clear and (statuses or limit != 0):
+        emit_error(
+            "`orca_auto queue list clear` does not support --status/--limit filters.",
+            json_output=json_output,
+        )
+        return 1
 
     try:
-        # ``list_activities`` owns the status filter and the page; its payload is
-        # rendered as is, so the count, rows and summaries can never disagree.
-        payload = list_activities(
-            config_path=config.path,
-            runs_root=config.runs_root,
-            limit=limit,
-            statuses=getattr(args, "status", None) or (),
-        )
+        if clear:
+            payload = clear_activities(config_path=config.path, runs_root=config.runs_root)
+        else:
+            # Render exactly the page returned by list_activities.
+            payload = list_activities(
+                config_path=config.path,
+                runs_root=config.runs_root,
+                limit=limit,
+                statuses=statuses,
+            )
     except _QUEUE_STATE_ERRORS as exc:
         emit_error(
             exc,
@@ -254,7 +207,14 @@ def cmd_queue_list(args: Any) -> int:
             json_output=json_output,
         )
         return 1
-    return _emit_queue_list_once(payload, json_output=json_output)
+    if json_output:
+        emit_json(payload)
+    elif clear:
+        for line in queue_clear_lines(payload):
+            print(line)
+    else:
+        return _print_queue_list_text(payload=payload)
+    return 0
 
 
 def _emit_queue_cancel(payload: dict[str, Any], error: str, *, json_output: bool) -> int:

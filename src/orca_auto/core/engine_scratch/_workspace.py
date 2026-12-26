@@ -62,6 +62,34 @@ from ._staging import (
 )
 
 
+@contextmanager
+def _scratch_root_lock(
+    root: Path,
+    root_fd: int,
+    *,
+    timeout_seconds: float,
+    busy_error: type[EngineScratchError] | None = None,
+) -> Iterator[None]:
+    """Translate only lock acquisition timeouts, never errors from the locked work."""
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(
+                file_lock_at(
+                    root_fd,
+                    _SCRATCH_ROOT_LOCK_FILE_NAME,
+                    display_path=root / _SCRATCH_ROOT_LOCK_FILE_NAME,
+                    timeout_seconds=timeout_seconds,
+                )
+            )
+        except FileLockTimeoutError as exc:
+            if busy_error is None:
+                raise
+            raise busy_error(
+                f"engine scratch root stayed busy with a peer workspace for {timeout_seconds:.0f} s"
+            ) from exc
+        yield
+
+
 @dataclass
 class EngineScratchWorkspace:
     policy: EngineScratchPolicy
@@ -113,21 +141,12 @@ class EngineScratchWorkspace:
             expected_identity=root_identity,
         )
         try:
-            with ExitStack() as root_lock:
-                try:
-                    root_lock.enter_context(
-                        file_lock_at(
-                            root_fd,
-                            _SCRATCH_ROOT_LOCK_FILE_NAME,
-                            display_path=root / _SCRATCH_ROOT_LOCK_FILE_NAME,
-                            timeout_seconds=_SCRATCH_ROOT_LOCK_TIMEOUT_SECONDS,
-                        )
-                    )
-                except FileLockTimeoutError as exc:
-                    raise EngineScratchCapacityError(
-                        "engine scratch root stayed busy with a peer workspace for "
-                        f"{_SCRATCH_ROOT_LOCK_TIMEOUT_SECONDS:.0f} s"
-                    ) from exc
+            with _scratch_root_lock(
+                root,
+                root_fd,
+                timeout_seconds=_SCRATCH_ROOT_LOCK_TIMEOUT_SECONDS,
+                busy_error=EngineScratchCapacityError,
+            ):
                 _require_directory_path_identity(
                     root,
                     root_fd,
@@ -288,6 +307,23 @@ class EngineScratchWorkspace:
             os.close(root_fd)
 
     @contextmanager
+    def _locked_root(self) -> Iterator[int]:
+        """Hold the original scratch root open and locked for this workspace."""
+        self._require_open()
+        root_fd, _ = _open_pinned_directory(
+            self.policy.root,
+            label="engine scratch root",
+            expected_identity=self.scratch_root_identity,
+        )
+        try:
+            with _scratch_root_lock(
+                self.policy.root, root_fd, timeout_seconds=_SCRATCH_ROOT_LOCK_TIMEOUT_SECONDS
+            ):
+                yield root_fd
+        finally:
+            os.close(root_fd)
+
+    @contextmanager
     def consume_private_input_reservation(self) -> Iterator[None]:
         """Materialize deferred copies while peers cannot spend their budget.
 
@@ -295,40 +331,26 @@ class EngineScratchWorkspace:
         the root lock is released. On failure the conservative reservation stays
         until workspace cleanup, including partial-copy publication/cleanup.
         """
-        self._require_open()
-        root_fd, _observed_identity = _open_pinned_directory(
-            self.policy.root,
-            label="engine scratch root",
-            expected_identity=self.scratch_root_identity,
-        )
-        try:
-            with file_lock_at(
+        with self._locked_root() as root_fd:
+            _require_directory_path_identity(
+                self.policy.root,
                 root_fd,
-                _SCRATCH_ROOT_LOCK_FILE_NAME,
-                display_path=self.policy.root / _SCRATCH_ROOT_LOCK_FILE_NAME,
-                timeout_seconds=_SCRATCH_ROOT_LOCK_TIMEOUT_SECONDS,
-            ):
-                _require_directory_path_identity(
-                    self.policy.root,
-                    root_fd,
-                    self.scratch_root_identity,
-                    label="engine scratch root",
-                )
-                _require_directory_path_identity(
-                    self.path,
-                    self.workspace_dir_fd,
-                    self.workspace_identity,
-                    label="engine scratch workspace",
-                )
-                yield
-                _write_workspace_manifest(
-                    self.durable_output_dir,
-                    workspace_dir_fd=self.workspace_dir_fd,
-                    max_task_memory_bytes=self.policy.max_task_memory_bytes,
-                    private_input_reserved_bytes=0,
-                )
-        finally:
-            os.close(root_fd)
+                self.scratch_root_identity,
+                label="engine scratch root",
+            )
+            _require_directory_path_identity(
+                self.path,
+                self.workspace_dir_fd,
+                self.workspace_identity,
+                label="engine scratch workspace",
+            )
+            yield
+            _write_workspace_manifest(
+                self.durable_output_dir,
+                workspace_dir_fd=self.workspace_dir_fd,
+                max_task_memory_bytes=self.policy.max_task_memory_bytes,
+                private_input_reserved_bytes=0,
+            )
 
     def publish(self) -> ScratchPublication:
         if self._published:
@@ -386,26 +408,8 @@ class EngineScratchWorkspace:
         self._remove_workspace()
 
     def _remove_workspace(self) -> None:
-        self._require_open()
-        root_fd, _observed_identity = _open_pinned_directory(
-            self.policy.root,
-            label="engine scratch root",
-            expected_identity=self.scratch_root_identity,
-        )
-        try:
-            with file_lock_at(
-                root_fd,
-                _SCRATCH_ROOT_LOCK_FILE_NAME,
-                display_path=self.policy.root / _SCRATCH_ROOT_LOCK_FILE_NAME,
-                timeout_seconds=_SCRATCH_ROOT_LOCK_TIMEOUT_SECONDS,
-            ):
-                _remove_owned_workspace_at(
-                    root_fd,
-                    self.path.name,
-                    self.workspace_identity,
-                )
-        finally:
-            os.close(root_fd)
+        with self._locked_root() as root_fd:
+            _remove_owned_workspace_at(root_fd, self.path.name, self.workspace_identity)
         self.close()
 
     def close(self) -> None:

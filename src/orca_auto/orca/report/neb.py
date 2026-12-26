@@ -15,19 +15,18 @@ from ..parser import KCAL_PER_HARTREE
 from ..parser.extractors import parse_optimization_cycles
 from .attempts import (
     AttemptReportRow,
+    attempt_chain_section,
     attempt_dicts,
     attempt_index_for_output,
     attempt_report_rows,
     attempts_metric_card,
-    attempts_table_html,
     latest_attempt_with_content,
     latest_frequency_analysis,
     latest_optimization_progress,
     parse_attempt_output,
-    terminal_actions_html,
     with_details,
 )
-from .modes import mode_section_html
+from .modes import vibrational_summary_section
 from .path import (
     NebPathPoint,
     PathPoint,
@@ -527,20 +526,10 @@ def neb_report_component(
     if settings_html:
         sections.append(("NEB setup", settings_html))
     if is_primary:
-        attempts_html = attempts_table_html(data.attempts, "NEB/TS detail") + terminal_actions_html(
-            data.attempts
-        )
-        sections.append(("Attempt chain", attempts_html))
+        sections.append(attempt_chain_section(data.attempts, "NEB/TS detail"))
     if not irc_present:
         sections.append(
-            (
-                "Vibrational summary",
-                mode_section_html(
-                    data.mode_summaries,
-                    None,
-                    frequency_calculation_found=data.frequency_attempt_index is not None,
-                ),
-            )
+            vibrational_summary_section(data.mode_summaries, data.frequency_attempt_index)
         )
 
     formula_text = f" &#183; {html.escape(data.formula)}" if data.formula else ""

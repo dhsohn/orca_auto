@@ -344,6 +344,35 @@ def test_scratch_clear_all_stale_cleans_unjournaled_publication_temps(
     assert not stray.exists()
 
 
+def test_scratch_clear_all_stale_continues_after_one_removal_fails(
+    scratch_env: dict[str, Path],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manifest = _stale_manifest(scratch_env["durable"])
+    busy = _write_workspace(scratch_env, "attempt-busy", manifest)
+    stale = _write_workspace(scratch_env, "attempt-stale", manifest)
+    remove = cli_scratch.remove_scratch_workspace
+
+    def remove_unless_busy(root: Path, name: str, *, durable_root: Path) -> ScratchWorkspaceRemoval:
+        if name == busy.name:
+            raise OSError("workspace busy")
+        return remove(root, name, durable_root=durable_root)
+
+    monkeypatch.setattr(cli_scratch, "remove_scratch_workspace", remove_unless_busy)
+    assert (
+        _main("scratch", "clear", "--all-stale", "--config", str(scratch_env["config"]), "--json")
+        == 1
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is False
+    assert payload["refused"] == [{"name": busy.name, "state": "stale", "reason": "workspace busy"}]
+    assert [item["name"] for item in payload["removed"]] == [stale.name]
+    assert busy.is_dir()
+    assert not stale.exists()
+
+
 def test_scratch_clear_exit_codes_for_missing_name_and_empty_all_stale(
     scratch_env: dict[str, Path], capsys: pytest.CaptureFixture[str]
 ) -> None:

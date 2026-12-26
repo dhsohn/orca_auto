@@ -583,6 +583,24 @@ def test_update_slot_metadata_updates_reserved_identity_and_reports_missing_toke
     assert store.get_slot(tmp_path, token) == updated
 
 
+def test_metadata_preserves_the_owner_until_activation_by_another_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_deterministic_liveness(monkeypatch, live_pids={4242, 5151}, ticks={5151: 111})
+    token = store.reserve_slot(
+        tmp_path, 1, source="worker", owner_pid=5151, state="reserved", work_dir=tmp_path
+    )
+    assert token is not None
+    reserved = store.get_slot(tmp_path, token)
+    assert reserved is not None
+    updated = store.update_slot_metadata(tmp_path, token, queue_id=" q ")
+    assert updated == replace(reserved, queue_id="q")
+    activated = store.activate_reserved_slot(tmp_path, token, source=" child ")
+    assert activated == replace(
+        updated, owner_pid=4242, process_start_ticks=12345, state="active", source="child"
+    )
+
+
 def test_missing_slot_mutations_and_blank_activation_work_dir(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

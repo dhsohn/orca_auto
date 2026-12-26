@@ -311,6 +311,26 @@ def test_scratch_root_lock_timeout_is_a_capacity_refusal(
     assert _scratch_attempts(policy.root) == []
 
 
+def test_timeout_inside_locked_workspace_creation_is_not_a_capacity_refusal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_shm: Path
+) -> None:
+    from orca_auto.core.utils.lock import FileLockTimeoutError
+
+    policy = _policy(monkeypatch, fake_shm)
+    selected = _durable_input(tmp_path)
+
+    def fail_recovery(*_args: object) -> None:
+        raise FileLockTimeoutError("publication lock timeout")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(workspace_mod, "_recover_incomplete_publication", fail_recovery)
+        with pytest.raises(FileLockTimeoutError, match="publication lock timeout"):
+            EngineScratchWorkspace.create(policy, selected)
+
+    assert _scratch_attempts(policy.root) == []
+    EngineScratchWorkspace.create(policy, selected).discard_unlaunched()
+
+
 def test_unreadable_available_memory_is_not_a_capacity_refusal(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
