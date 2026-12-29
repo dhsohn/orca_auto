@@ -132,20 +132,6 @@ class ReceiptDigest:
         return self._digest.hexdigest()
 
 
-def _unavailable_receipt(
-    *, required: bool, role: str, media_type: str, status: str
-) -> dict[str, Any]:
-    return {
-        "status": status,
-        "required": bool(required),
-        "role": role,
-        "path": None,
-        "media_type": media_type,
-        "bytes": None,
-        "byte_sha256": None,
-    }
-
-
 def artifact_receipt(
     package_root: Path,
     candidate: Path | None,
@@ -154,13 +140,18 @@ def artifact_receipt(
     role: str,
     media_type: str,
 ) -> dict[str, Any]:
+    """Include file details only after verifying the entire read."""
+    receipt: dict[str, Any] = {
+        "status": "missing",
+        "required": bool(required),
+        "role": role,
+        "path": None,
+        "media_type": media_type,
+        "bytes": None,
+        "byte_sha256": None,
+    }
     if candidate is None:
-        return _unavailable_receipt(
-            required=required,
-            role=role,
-            media_type=media_type,
-            status="missing",
-        )
+        return receipt
     try:
         root = package_root.resolve(strict=True)
         raw_candidate = candidate if candidate.is_absolute() else root / candidate
@@ -176,28 +167,17 @@ def artifact_receipt(
         if file_signature(before) != file_signature(after) or content.size != before.st_size:
             raise ValueError
     except FileNotFoundError:
-        return _unavailable_receipt(
-            required=required,
-            role=role,
-            media_type=media_type,
-            status="missing",
-        )
+        return receipt
     except (OSError, ValueError):
-        return _unavailable_receipt(
-            required=required,
-            role=role,
-            media_type=media_type,
-            status="invalid",
-        )
-    return {
-        "status": "available",
-        "required": bool(required),
-        "role": role,
-        "path": relative.as_posix(),
-        "media_type": media_type,
-        "bytes": content.size,
-        "byte_sha256": content.hexdigest(),
-    }
+        receipt["status"] = "invalid"
+        return receipt
+    receipt.update(
+        status="available",
+        path=relative.as_posix(),
+        bytes=content.size,
+        byte_sha256=content.hexdigest(),
+    )
+    return receipt
 
 
 @dataclass(frozen=True)

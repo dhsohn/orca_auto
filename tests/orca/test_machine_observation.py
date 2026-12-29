@@ -112,3 +112,43 @@ def test_provenance_and_optional_report_receipts(tmp_path: Path, provenance_pres
         "human-report": "produced",
         "supporting-information": "generation-failed",
     }
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected_status"),
+    [
+        ("unspecified", "missing"),
+        ("absent", "missing"),
+        ("directory", "invalid"),
+        ("symlink", "invalid"),
+        ("hardlink", "invalid"),
+    ],
+)
+def test_unavailable_receipt_omits_file_details(
+    tmp_path: Path, kind: str, expected_status: str
+) -> None:
+    source = tmp_path / "source"
+    source.write_bytes(b"content")
+    path = tmp_path / "artifact"
+    if kind == "symlink":
+        path.symlink_to(source)
+    elif kind == "hardlink":
+        path.hardlink_to(source)
+    elif kind == "directory":
+        path.mkdir()
+
+    assert artifact_receipt(
+        tmp_path,
+        None if kind == "unspecified" else path,
+        required=False,
+        role="log",
+        media_type="text/plain",
+    ) == {
+        "status": expected_status,
+        "required": False,
+        "role": "log",
+        "path": None,
+        "media_type": "text/plain",
+        "bytes": None,
+        "byte_sha256": None,
+    }
