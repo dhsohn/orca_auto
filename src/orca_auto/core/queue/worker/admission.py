@@ -35,18 +35,13 @@ def select_next_claimable_entry(
     ``enqueued_at`` is not monotonic (WSL2 skew corrections step it backwards),
     so it must not reorder same-priority dispatch.
     """
-    champion: QueueEntry | None = None
-    champion_key: tuple[int, int] | None = None
-    for index, entry in enumerate(entries):
-        if not claimable_pending(entry):
-            continue
-        if accept_entry_fn is not None and not accept_entry_fn(entry):
-            continue
-        key = (normalize_queue_priority(entry.priority), index)
-        if champion_key is None or key < champion_key:
-            champion_key = key
-            champion = entry
-    return champion
+    eligible = (
+        entry
+        for entry in entries
+        if claimable_pending(entry) and (accept_entry_fn is None or accept_entry_fn(entry))
+    )
+    # min keeps the first row on ties, preserving arrival order.
+    return min(eligible, key=lambda entry: normalize_queue_priority(entry.priority), default=None)
 
 
 __all__ = [
