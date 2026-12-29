@@ -208,6 +208,25 @@ def _chart_ticks(low: float, high: float, count: int) -> list[float]:
     return [low + step * idx for idx in range(count)]
 
 
+def _chart_bounds(series: tuple[ChartSeries, ...]) -> tuple[float, float, float, float] | None:
+    """Find both axis ranges in one pass without copying the point coordinates."""
+    if sum(len(entry.points) for entry in series) < 2:
+        return None
+    points = (point for entry in series for point in entry.points)
+    x_low, y_low = next(points)
+    x_high, y_high = x_low, y_low
+    for x, y in points:
+        if x < x_low:
+            x_low = x
+        elif x > x_high:
+            x_high = x
+        if y < y_low:
+            y_low = y
+        elif y > y_high:
+            y_high = y
+    return x_low, x_high, y_low, y_high
+
+
 def line_chart_svg(
     series: tuple[ChartSeries, ...],
     *,
@@ -217,17 +236,15 @@ def line_chart_svg(
     x_ticks: Sequence[float] | None = None,
 ) -> str:
     """Dependency-free SVG line chart; empty string when under two points."""
-    all_points = [point for entry in series for point in entry.points]
-    if len(all_points) < 2:
+    bounds = _chart_bounds(series)
+    if bounds is None:
         return ""
 
-    x_values = [x for x, _ in all_points]
-    y_values = [y for _, y in all_points]
-    x_low, x_high = min(x_values), max(x_values)
+    x_low, x_high, y_low, y_high = bounds
     x_pad = (x_high - x_low) * 0.03 or 0.05
     x_low, x_high = x_low - x_pad, x_high + x_pad
-    y_low = min(0.0, min(y_values))
-    y_high = max(max(y_values) * 1.08, y_low + 1e-6)
+    y_low = min(0.0, y_low)
+    y_high = max(y_high * 1.08, y_low + 1e-6)
 
     width, height = 760, 320
     left, right, top, bottom = 62, 18, 16, 42
