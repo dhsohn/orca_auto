@@ -382,13 +382,38 @@ def _scientific_results(
     return data
 
 
-def _receipt(
-    generation_dir: Path, artifact_id: str, candidate: Path | None, *, required: bool
-) -> dict[str, Any]:
-    role, media_type = ARTIFACT_ROLES[artifact_id]
-    return artifact_receipt(
-        generation_dir, candidate, required=required, role=role, media_type=media_type
-    )
+def _artifact_receipts(
+    generation_dir: Path,
+    *,
+    primary_path: str,
+    last_out_path: str,
+    output_required: bool,
+    reports: Sequence[ArtifactResult],
+    provenance_required: bool,
+) -> dict[str, dict[str, Any]]:
+    """Collect receipts using the run outcome before scientific verification."""
+    artifacts: dict[str, dict[str, Any]] = {}
+
+    def add(artifact_id: str, path: Path | None, *, required: bool) -> None:
+        # Missing required paths still need a receipt to block delivery.
+        if path is None and not required:
+            return
+        role, media_type = ARTIFACT_ROLES[artifact_id]
+        artifacts[artifact_id] = artifact_receipt(
+            generation_dir, path, required=required, role=role, media_type=media_type
+        )
+
+    add("input", Path(primary_path) if primary_path else None, required=True)
+    add("orca-output", Path(last_out_path) if last_out_path else None, required=output_required)
+    for report in reports:
+        add(report.artifact_id, report.path, required=False)
+    if provenance_required:
+        add(
+            EXECUTION_PROVENANCE_ARTIFACT_ID,
+            generation_dir / EXECUTION_PROVENANCE_FILE,
+            required=True,
+        )
+    return artifacts
 
 
 def build_machine_observation(
@@ -415,33 +440,14 @@ def build_machine_observation(
     phase, outcome = machine_lifecycle(status)
     operation_id = normalized_text(job.get("id")) or normalized_text(engine_payload.get("run_id"))
 
-    primary_path = normalized_text(input_payload.get("primary_path"))
-    artifacts: dict[str, dict[str, Any]] = {
-        "input": _receipt(
-            generation_dir, "input", Path(primary_path) if primary_path else None, required=True
-        )
-    }
-    last_out_path = normalized_text(final_result.get("last_out_path"))
-    if last_out_path or outcome == "succeeded":
-        artifacts["orca-output"] = _receipt(
-            generation_dir,
-            "orca-output",
-            Path(last_out_path) if last_out_path else None,
-            required=outcome == "succeeded",
-        )
-    for report in reports:
-        if report.path is not None:
-            artifacts[report.artifact_id] = _receipt(
-                generation_dir, report.artifact_id, report.path, required=False
-            )
-    if result_details.get("execution_provenance_artifact"):
-        artifacts[EXECUTION_PROVENANCE_ARTIFACT_ID] = _receipt(
-            generation_dir,
-            EXECUTION_PROVENANCE_ARTIFACT_ID,
-            generation_dir / EXECUTION_PROVENANCE_FILE,
-            required=True,
-        )
-
+    artifacts = _artifact_receipts(
+        generation_dir,
+        primary_path=normalized_text(input_payload.get("primary_path")),
+        last_out_path=normalized_text(final_result.get("last_out_path")),
+        output_required=outcome == "succeeded",
+        reports=reports,
+        provenance_required=bool(result_details.get("execution_provenance_artifact")),
+    )
     science = _scientific_results(generation_dir, artifacts)
     if outcome != "succeeded" and science["status"] == "verified":
         science["status"] = "unknown"

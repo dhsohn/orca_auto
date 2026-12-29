@@ -6,7 +6,14 @@ from typing import IO
 
 import pytest
 
-from orca_auto.orca.machine_observation import ReceiptDigest, artifact_receipt, machine_code
+from orca_auto.core.artifacts import EXECUTION_PROVENANCE_FILE
+from orca_auto.orca.machine_observation import (
+    ArtifactResult,
+    ReceiptDigest,
+    artifact_receipt,
+    build_machine_observation,
+    machine_code,
+)
 
 
 def test_machine_code_caps_long_dynamic_reasons_without_losing_identity() -> None:
@@ -43,3 +50,65 @@ def test_receipt_rejects_replacement_with_same_size_and_mtime(
     assert receipt["status"] == "invalid"
     assert receipt["byte_sha256"] is None
     assert receipt["bytes"] is None
+
+
+@pytest.mark.parametrize(
+    ("state", "output", "required", "delivery"),
+    [
+        ("completed", "", True, "incomplete"),
+        ("completed", "absent.out", True, "incomplete"),
+        ("failed", "", None, "complete"),
+        ("failed", "absent.out", False, "complete"),
+        ("cancelled", "absent.out", False, "complete"),
+        ("running", "", None, "pending"),
+    ],
+)
+def test_output_required_by_original_run_state(
+    tmp_path: Path, state: str, output: str, required: bool | None, delivery: str
+) -> None:
+    (tmp_path / "job.inp").write_text("! SP", encoding="utf-8")
+    payload = {
+        "status": {"state": state},
+        "input": {"primary_path": "job.inp"},
+        "engine_payload": {"final_result": {"last_out_path": output}},
+    }
+    document = build_machine_observation(tmp_path, payload)
+    artifacts = document["artifacts"]
+    assert artifacts["input"]["required"] is True
+    if required is None:
+        assert "orca-output" not in artifacts
+    else:
+        assert artifacts["orca-output"]["required"] is required
+        assert artifacts["orca-output"]["status"] == "missing"
+    assert document["delivery"]["status"] == delivery
+    if state == "completed":
+        assert document["lifecycle"]["outcome"] == "uncertain"
+
+
+@pytest.mark.parametrize("provenance_present", [True, False])
+def test_provenance_and_optional_report_receipts(tmp_path: Path, provenance_present: bool) -> None:
+    (tmp_path / "job.inp").write_text("! SP", encoding="utf-8")
+    (tmp_path / "report.html").write_text("report", encoding="utf-8")
+    if provenance_present:
+        (tmp_path / EXECUTION_PROVENANCE_FILE).write_text("{}", encoding="utf-8")
+    payload = {
+        "status": {"state": "failed"},
+        "input": {"primary_path": "job.inp"},
+        "engine_payload": {"execution_provenance": {"source_inputs": ["job.inp"]}},
+    }
+    reports = [
+        ArtifactResult.failed("supporting-information"),
+        ArtifactResult.produced("human-report", Path("report.html")),
+    ]
+    document = build_machine_observation(tmp_path, payload, reports=reports)
+    artifacts = document["artifacts"]
+    assert list(artifacts) == ["input", "human-report", "execution-provenance"]
+    assert artifacts["human-report"]["required"] is False
+    assert artifacts["execution-provenance"]["required"] is True
+    assert document["delivery"]["status"] == ("complete" if provenance_present else "incomplete")
+    data = document["payload"]["data"]
+    assert data["artifact_refs"] == sorted(artifacts)
+    assert data["results"]["report_generation"] == {
+        "human-report": "produced",
+        "supporting-information": "generation-failed",
+    }
