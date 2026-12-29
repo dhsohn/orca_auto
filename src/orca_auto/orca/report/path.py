@@ -256,12 +256,13 @@ def path_profile_chart_svg(
     """Relative-energy profile with single-point ``(label, color, index)`` highlights."""
     if len(points) < 2:
         return ""
+    coordinates = tuple((x_of(index), point.relative_kcal) for index, point in enumerate(points))
     series = [
         ChartSeries(
             label=path_label,
             color="#2f6fb2",
             dash="",
-            points=tuple((x_of(index), point.relative_kcal) for index, point in enumerate(points)),
+            points=coordinates,
         )
     ]
     for label, color, index in highlights:
@@ -272,7 +273,7 @@ def path_profile_chart_svg(
                 label=label,
                 color=color,
                 dash="",
-                points=((x_of(index), points[index].relative_kcal),),
+                points=(coordinates[index],),
             )
         )
     return line_chart_svg(

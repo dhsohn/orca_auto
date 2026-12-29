@@ -340,22 +340,15 @@ def _path_plot_x(points: Sequence[NebPathPoint], index: int) -> float:
     if point.image_index is not None:
         return float(point.image_index)
 
-    previous_image = next(
-        (
-            candidate.image_index
-            for candidate in reversed(points[:index])
-            if candidate.image_index is not None
-        ),
-        None,
-    )
-    next_image = next(
-        (
-            candidate.image_index
-            for candidate in points[index + 1 :]
-            if candidate.image_index is not None
-        ),
-        None,
-    )
+    def nearest_image(indices: range) -> int | None:
+        for i in indices:
+            image = points[i].image_index
+            if image is not None:
+                return image
+        return None
+
+    previous_image = nearest_image(range(index - 1, -1, -1))
+    next_image = nearest_image(range(index + 1, len(points)))
     if previous_image is not None and next_image is not None:
         return (previous_image + next_image) / 2
     if previous_image is not None:

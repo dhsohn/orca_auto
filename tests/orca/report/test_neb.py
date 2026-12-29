@@ -447,3 +447,22 @@ def test_neb_ignores_previous_runs_comments_and_echoes(newline: str) -> None:
     assert neb.parse_neb_output_text(text + newline + NEB_BLOCK) == neb.parse_neb_output_text(
         NEB_BLOCK
     )
+
+
+@pytest.mark.parametrize(
+    ("images", "expected"),
+    [
+        ((None, None, 4), (3.5, 3.5, 4.0)),
+        ((0, None, None), (0.0, 0.5, 0.5)),
+        ((0, None, None, 6), (0.0, 3.0, 3.0, 6.0)),
+        ((None, None), (10.0, 11.0)),
+    ],
+)
+def test_neb_path_plot_x_skips_adjacent_ts_rows(
+    images: tuple[int | None, ...], expected: tuple[float, ...]
+) -> None:
+    points = tuple(
+        NebPathPoint("TS" if image is None else str(image), i + 10, image, -1.0, 0.0, 0.1, 0.1, "")
+        for i, image in enumerate(images)
+    )
+    assert tuple(_path_plot_x(points, i) for i in range(len(points))) == expected
