@@ -305,9 +305,9 @@ def terminal_replay_metadata_update_fn(
             # replay work for closed history.  Explicit metadata still follows
             # the caller's request through the static update path.
             return None
-        candidate_metadata = dict(current.metadata)
-        candidate_metadata.update(supplied_metadata)
-        candidate = replace(current, metadata=candidate_metadata)
+        candidate = current
+        if supplied_metadata:
+            candidate = replace(current, metadata={**current.metadata, **supplied_metadata})
         return {
             TERMINAL_REPLAY_METADATA_KEY: terminal_replay_marker_for_entry(
                 candidate,
