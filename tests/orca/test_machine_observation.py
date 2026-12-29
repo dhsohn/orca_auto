@@ -7,6 +7,7 @@ from typing import IO
 import pytest
 
 from orca_auto.core.artifacts import EXECUTION_PROVENANCE_FILE
+from orca_auto.orca import machine_observation
 from orca_auto.orca.machine_observation import (
     ArtifactResult,
     ReceiptDigest,
@@ -191,6 +192,13 @@ def test_delivery_and_handoff_when_output_is_verified(
 
     document = build_machine_observation(tmp_path, payload)
     assert document["lifecycle"]["outcome"] == outcome
+    science = document["payload"]["data"]["results"]["science"]
+    if state == "completed":
+        assert science["status"] == "verified"
+    else:
+        assert science["status"] == "unknown"
+        assert science["reason"] == (reason or "operation_not_succeeded")
+        assert science["stationary_point"] == "unverified"
     if outcome == "pending":
         assert document["delivery"] == {"status": "pending", "codes": []}
         assert document["handoff"] == {"status": "pending", "codes": []}
@@ -207,3 +215,30 @@ def test_delivery_and_handoff_when_output_is_verified(
         assert document["handoff"] == {"status": "blocked", "codes": [missing_code]}
     else:
         assert document["handoff"] == {"status": "ready", "codes": []}
+
+
+@pytest.mark.parametrize(
+    ("verification", "outcome"), [("unknown", "uncertain"), ("failed", "failed")]
+)
+def test_unverified_completion_uses_evidence_reason_even_when_delivery_is_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verification: str, outcome: str
+) -> None:
+    (tmp_path / "job.inp").write_bytes(b"input")
+    (tmp_path / "job.out").write_bytes(b"output")
+    payload = {
+        "input": {"primary_path": "job.inp"},
+        "status": {"state": "completed", "reason": "normal_termination"},
+        "engine_payload": {"final_result": {"last_out_path": "job.out"}},
+    }
+    monkeypatch.setattr(
+        machine_observation,
+        "_scientific_results",
+        lambda *_: {"status": verification, "reason": "evidence_problem"},
+    )
+
+    document = build_machine_observation(tmp_path, payload)
+    codes = ["orca_auto/evidence_problem"]
+    assert document["lifecycle"] == {"phase": "finished", "outcome": outcome, "codes": codes}
+    assert document["handoff"] == {"status": "blocked", "codes": codes}
+    assert document["delivery"] == {"status": "complete", "codes": []}
+    assert document["payload"]["data"]["summary"]["reason"] == "normal_termination"

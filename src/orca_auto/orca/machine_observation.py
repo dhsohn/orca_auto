@@ -451,7 +451,12 @@ def build_machine_observation(
         provenance_required=bool(result_details.get("execution_provenance_artifact")),
     )
     science = _scientific_results(generation_dir, artifacts)
-    if outcome != "succeeded" and science["status"] == "verified":
+    # Both the operation and its evidence must agree on success. Keep the
+    # original execution status and reason in the payload summary.
+    if outcome == "succeeded" and science["status"] != "verified":
+        outcome = "uncertain" if science["status"] == "unknown" else "failed"
+        reason = str(science["reason"])
+    elif outcome != "succeeded" and science["status"] == "verified":
         science["status"] = "unknown"
         science["reason"] = reason or "operation_not_succeeded"
         science["stationary_point"] = "unverified"
@@ -459,9 +464,7 @@ def build_machine_observation(
     generation_outcomes = _report_generation_results(reports)
     if generation_outcomes is not None:
         result_details["report_generation"] = generation_outcomes
-    if outcome == "succeeded" and science["status"] != "verified":
-        outcome = "uncertain" if science["status"] == "unknown" else "failed"
-        reason = str(science["reason"])
+
     complete = required_delivery_complete(artifacts)
     finished = phase == "finished"
     lifecycle_codes = (
