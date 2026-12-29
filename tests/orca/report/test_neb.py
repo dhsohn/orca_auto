@@ -7,6 +7,8 @@ from typing import Any
 
 import pytest
 
+from orca_auto.orca import evidence
+from orca_auto.orca.report import neb
 from orca_auto.orca.report.composer import collect_html_report_parts
 from orca_auto.orca.report.neb import (
     NebPathPoint,
@@ -363,3 +365,85 @@ def test_unconverged_trace_is_not_published_as_final_ts_energy(tmp_path: Path) -
     data = _neb_data(tmp_path, _state(tmp_path, out))
     assert data.ts_steps == ((1, -2.0),)
     assert data.final_energy is None
+
+
+def test_neb_summary_retries_a_temporarily_unreadable_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_neb_inp(tmp_path / "rxn.inp")
+    output = tmp_path / "rxn.out"
+    write_neb_out(output)
+    original_open = builtins.open
+    reads = 0
+
+    def fail_once(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        nonlocal reads
+        if mode == "rb" and Path(file) == output:
+            reads += 1
+            if reads == 1:
+                raise PermissionError("temporary read failure")
+        return original_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", fail_once)
+    data = _neb_data(tmp_path, _state(tmp_path, output))
+
+    assert reads == 2
+    assert data.attempts[0].detail == ""
+    assert len(data.path_points) == 11
+    assert data.final_energy == pytest.approx(-343.99864)
+
+
+def test_neb_publication_rejects_output_changed_between_detail_and_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_neb_inp(tmp_path / "rxn.inp")
+    output = tmp_path / "rxn.out"
+    write_neb_out(output)
+    original = neb.parse_neb_output
+
+    def replace_after_read(path: Path) -> neb.NebParsedOutput:
+        parsed = original(path)
+        if parsed.path_points:
+            path.write_text("replacement\n", encoding="utf-8")
+        return parsed
+
+    monkeypatch.setattr(neb, "parse_neb_output", replace_after_read)
+    with evidence.output_publication_scope() as verify:
+        data = _neb_data(tmp_path, _state(tmp_path, output))
+        assert data.attempts[0].detail
+        assert data.path_points == ()
+        with pytest.raises(evidence.OutputChangedDuringPublication, match="rxn.out"):
+            verify()
+
+
+@pytest.mark.parametrize(
+    ("final_text", "expected"),
+    [
+        (
+            "Geometry Optimization Cycle 1\nFINAL SINGLE POINT ENERGY -3\nTHE OPTIMIZATION HAS CONVERGED\n",
+            -3.0,
+        ),
+        ("FINAL SINGLE POINT ENERGY -3\n", None),
+        ("", None),
+    ],
+)
+def test_neb_refinement_energy_requires_steps_in_the_final_output(
+    tmp_path: Path, final_text: str, expected: float | None
+) -> None:
+    write_neb_inp(tmp_path / "rxn.inp")
+    earlier = tmp_path / "earlier.out"
+    earlier.write_text(
+        "Geometry Optimization Cycle 1\nFINAL SINGLE POINT ENERGY -2\nTHE OPTIMIZATION HAS CONVERGED\n",
+        encoding="utf-8",
+    )
+    final = tmp_path / "final.out"
+    final.write_text(final_text, encoding="utf-8")
+    state = _state(tmp_path, earlier)
+    state["attempts"].append({"index": 2, "out_path": str(final)})
+    state["final_result"]["last_out_path"] = str(final)
+
+    data = _neb_data(tmp_path, state)
+
+    assert data.ts_steps
+    assert data.ts_converged
+    assert data.final_energy == expected

@@ -166,13 +166,28 @@ def _neb_frequencies(
     return latest_frequency_analysis(attempts)
 
 
+def _final_refinement_energy(state: Mapping[str, Any]) -> float | None:
+    """Use a clean final energy only when that output contains refinement steps."""
+    final_path = final_out_path(state)
+    if final_path is None:
+        return None
+    try:
+        if not _neb_ts_steps(final_path):
+            return None
+        # Diagnostic cycle energies can include an unconverged SCF.
+        return parsed_final_output(final_path)[0].energy_hartree
+    except OSError:
+        return None
+
+
 def collect_neb_report_data(state: Mapping[str, Any], header: ReportHeader) -> NebReportData:
     attempts = attempt_dicts(state)
-    parsed_attempts = [parse_attempt_output(attempt, parse_neb_output) for attempt in attempts]
-    rows = with_details(
-        attempt_report_rows(attempts, "initial NEB-TS"),
-        [_neb_attempt_detail(parsed) for parsed in parsed_attempts],
-    )
+    # Keep only the detail strings here. Summary lookups use the versioned
+    # evidence cache and can retry an output that was temporarily unreadable.
+    details = [
+        _neb_attempt_detail(parse_attempt_output(attempt, parse_neb_output)) for attempt in attempts
+    ]
+    rows = with_details(attempt_report_rows(attempts, "initial NEB-TS"), details)
 
     # Prefer the latest attempt whose output actually contains NEB data (or
     # optimization cycles); an execution that died before the driver started parses
@@ -190,16 +205,8 @@ def collect_neb_report_data(state: Mapping[str, Any], header: ReportHeader) -> N
     if progress is not None:
         formula, method, basis_set = progress.formula, progress.method, progress.basis_set
         opt_converged = bool(progress.is_converged)
-        # A diagnostic cycle may include an unconverged SCF. Only a clean
-        # final energy from the same refinement can be a published TS energy.
         if final_energy is None and ts_steps and (parsed.ts_converged or opt_converged):
-            final_path = final_out_path(state)
-            if final_path is not None:
-                try:
-                    if parse_neb_output(final_path).ts_steps:
-                        final_energy = parsed_final_output(final_path)[0].energy_hartree
-                except OSError:
-                    pass
+            final_energy = _final_refinement_energy(state)
 
     analysis, frequency_attempt_index = _neb_frequencies(state, attempts)
 
