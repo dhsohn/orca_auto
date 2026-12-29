@@ -1091,16 +1091,17 @@ def test_terminate_subprocess_tree_waits_after_sigkill(tmp_path: Path) -> None:
     with (
         patch("orca_auto.orca.orca_runner.os.killpg") as killpg,
         patch("orca_auto.core.utils.process.process_group_exists", return_value=False),
+        patch("orca_auto.core.queue.processes.time") as clock,
     ):
+        # Model the time spent polling the leader before each wait.
+        clock.monotonic.side_effect = [10.0, 10.25, 20.0, 20.5]
         assert runner._terminate_subprocess_tree(proc)
 
     assert killpg.mock_calls == [
         call(4646, signal.SIGTERM),
         call(4646, signal.SIGKILL),
     ]
-    assert [item.kwargs["timeout"] for item in proc.wait.mock_calls] == pytest.approx(
-        [3, 5], rel=1e-4
-    )
+    assert proc.wait.mock_calls == [call(timeout=2.75), call(timeout=4.5)]
 
 
 def test_terminate_subprocess_tree_ignores_terminate_failure_when_sigterm_group_kill_fails(

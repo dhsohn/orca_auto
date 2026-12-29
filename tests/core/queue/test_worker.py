@@ -593,10 +593,12 @@ def test_terminate_process_group_returns_true_after_forced_exit(
     killpg, killpg_calls = recording_killpg()
     _patch_group_host(monkeypatch, killpg, group_exists=False)
 
+    monkeypatch.setattr(process_helpers, "time", SimpleNamespace(monotonic=lambda: 0.0))
+
     assert process_helpers.terminate_process_group(proc, graceful_timeout=1, kill_timeout=2)
 
     assert killpg_calls == [(124, signal.SIGTERM), (124, signal.SIGKILL)]
-    assert proc.wait_calls == pytest.approx([1, 2], rel=1e-4)
+    assert proc.wait_calls == [1, 2]
 
 
 @pytest.mark.parametrize("termination", ["unconfirmed", "raises"])
