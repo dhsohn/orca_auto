@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
-from contextlib import nullcontext
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 
@@ -743,6 +743,34 @@ def test_cancellation_probe_refreshes_after_replacement_and_retries_corrupt_queu
     persistence.save_entries(tmp_path, [replace(entry, task_id="replacement")])
     assert probe() is False
     assert store.get_cancel_requested(tmp_path, "target") is True
+
+
+def test_cancellation_probe_observes_commit_immediately_after_unlock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = persistence.entry_from_dict(_entry("target", status=QueueStatus.RUNNING))
+    persistence.save_entries(tmp_path, [entry])
+    original_lock = store.queue_lock
+    reads = 0
+
+    @contextmanager
+    def commit_after_unlock(root: Path, *, timeout_seconds: float) -> Iterator[None]:
+        nonlocal reads
+        assert timeout_seconds == 0.0
+        with original_lock(root, timeout_seconds=timeout_seconds):
+            reads += 1
+            yield
+        if reads == 1:
+            with original_lock(root):
+                persistence.save_entries(root, [replace(entry, cancel_requested=True)])
+
+    monkeypatch.setattr(store, "queue_lock", commit_after_unlock)
+    probe = store.QueueCancellationProbe(tmp_path, "target", accept_entry_fn=lambda _: True)
+
+    assert probe() is False
+    assert probe() is True
+    assert probe() is True
+    assert reads == 2
 
 
 def test_update_metadata_merges_without_changing_lifecycle_fields(

@@ -406,9 +406,8 @@ class QueueCancellationProbe:
         self.root = resolve_root_path(root)
         self.queue_id = queue_id
         self.accept_entry_fn = accept_entry_fn
-        self._signature: tuple[int, ...] | None = None
-        self._initialized = False
-        self._cancel_requested = False
+        # None means uninitialized. A missing file caches (None, False).
+        self._cached: tuple[tuple[int, ...] | None, bool] | None = None
 
     def _file_signature(self) -> tuple[int, ...] | None:
         try:
@@ -419,17 +418,16 @@ class QueueCancellationProbe:
 
     def __call__(self) -> bool:
         signature = self._file_signature()
-        if self._initialized and signature == self._signature:
-            return self._cancel_requested
+        if self._cached is not None:
+            cached_signature, requested = self._cached
+            if signature == cached_signature:
+                return requested
         with queue_lock(self.root, timeout_seconds=0.0):
             entries = load_entries(self.root)
             result = _cancel_requested_in_snapshot(entries, self.queue_id, self.accept_entry_fn)
             # Bind the value and signature under the SAME lock. A post-unlock
             # stat could label an old False with a newly committed cancellation.
-            signature = self._file_signature()
-            self._signature = signature
-            self._cancel_requested = result
-            self._initialized = True
+            self._cached = (self._file_signature(), result)
         return result
 
 
