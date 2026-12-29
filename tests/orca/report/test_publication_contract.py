@@ -189,3 +189,41 @@ def test_an_existing_machine_json_that_is_not_an_object_blocks_publication(
 
     for name, text in files.items():
         assert (generation / name).read_text(encoding="utf-8") == text, name
+
+
+def test_optional_reports_share_evidence_and_finish_before_machine_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = _sp_job(tmp_path)
+    calls: list[str] = []
+    targets: list[publication.GenerationTarget] = []
+    routes: list[route_rules.RouteFacts] = []
+
+    def record(name: str) -> Any:
+        writer = getattr(publication, name)
+
+        def write(root: Path, payload: dict[str, Any], **kwargs: Any) -> Any:
+            calls.append(name)
+            assert root == tmp_path
+            targets.append(kwargs["generation_target"])
+            if name == "write_report_json":
+                assert [report.artifact_id for report in kwargs["reports"]] == [
+                    "human-report",
+                    "supporting-information",
+                ]
+            else:
+                assert payload is state
+                routes.append(kwargs["route"])
+            return writer(root, payload, **kwargs)
+
+        return write
+
+    writers = ["write_job_html_report", "write_si_block", "write_report_json"]
+    for name in writers:
+        monkeypatch.setattr(publication, name, record(name))
+
+    write_report_files(tmp_path, state)
+
+    assert calls == writers
+    assert targets[0] == targets[1] == targets[2]
+    assert routes[0] is not None and routes[0] is routes[1]

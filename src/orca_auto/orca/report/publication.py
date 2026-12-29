@@ -344,19 +344,14 @@ def write_report_files(reaction_dir: Path, state: Mapping[str, Any]) -> dict[str
     # output that changes during the publication abandons it before
     # machine.json is written, and the next publication starts over.
     with output_publication_scope() as verify_outputs_unchanged:
-        optional_reports = (
-            write_job_html_report(
+        optional_reports = tuple(
+            writer(
                 evidence.reaction_dir,
                 evidence.state,
                 generation_target=evidence.generation_target,
                 route=evidence.route,
-            ),
-            write_si_block(
-                evidence.reaction_dir,
-                evidence.state,
-                generation_target=evidence.generation_target,
-                route=evidence.route,
-            ),
+            )
+            for writer in (write_job_html_report, write_si_block)
         )
         json_path = write_report_json(
             evidence.reaction_dir,

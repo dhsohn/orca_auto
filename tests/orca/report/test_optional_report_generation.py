@@ -168,23 +168,39 @@ def test_renderer_exceptions_are_recorded_as_generation_failures_without_details
     validate_common_machine(generation / "machine.json")
 
 
+@pytest.mark.parametrize(
+    ("failed", "produced", "report_key"),
+    [
+        ("supporting-information", "human-report", "report_html"),
+        ("human-report", "supporting-information", "si_block"),
+    ],
+)
 def test_one_failed_report_does_not_hide_the_other_produced_report(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failed: str,
+    produced: str,
+    report_key: str,
 ) -> None:
-    job_dir, generation, state = _job(tmp_path, "sp_si_broken", _SP_INP)
-    _fail_renderers(monkeypatch, html=False, si=True)
+    job_dir, generation, state = _job(tmp_path, "sp_one_broken", _SP_INP)
+    _fail_renderers(
+        monkeypatch, html=failed == "human-report", si=failed == "supporting-information"
+    )
 
     reports = write_report_files(job_dir, state)
 
-    assert "report_html" in reports and "si_block" not in reports
+    assert set(reports) == {"report_json", report_key}
     _, observation = _machine(generation)
-    assert observation["artifacts"]["human-report"]["status"] == "available"
-    assert "supporting-information" not in observation["artifacts"]
+    assert observation["artifacts"][produced]["status"] == "available"
+    assert failed not in observation["artifacts"]
     assert _results(observation)["report_generation"] == {
-        "human-report": "produced",
-        "supporting-information": "generation-failed",
+        produced: "produced",
+        failed: "generation-failed",
     }
     _assert_science_and_handoff_unblocked(observation)
+    before = _generation_bytes(generation)
+    assert write_report_files(job_dir, state) == reports
+    assert _generation_bytes(generation) == before
 
 
 def test_failed_si_collector_beside_a_job_type_without_html(
