@@ -78,12 +78,15 @@ def _row_protection(entry: QueueEntry) -> _RowProtection | None:
     return "terminal"
 
 
-def _queue_cleanup_reaction_dirs(
-    allowed_root: Path,
-) -> tuple[set[str], set[str], set[str]]:
-    active_dirs: set[str] = set()
-    terminal_dirs: set[str] = set()
-    pending_replay_dirs: set[str] = set()
+class _CleanupDirs(NamedTuple):
+    protected: set[str]
+    terminal_only: set[str]
+
+
+def _queue_cleanup_reaction_dirs(allowed_root: Path) -> _CleanupDirs:
+    """Any active or unreplayed generation protects its directory, in either row order."""
+    protected: set[str] = set()
+    terminal: set[str] = set()
     for entry in list_queue(allowed_root):
         protection = _row_protection(entry)
         if protection is None:
@@ -91,13 +94,12 @@ def _queue_cleanup_reaction_dirs(
         reaction_dir = _resolved_path_text(queue_entry_reaction_dir(entry))
         if not reaction_dir:
             continue
-        if protection == "active":
-            active_dirs.add(reaction_dir)
+        if protection in _PROTECTS_STATE:
+            protected.add(reaction_dir)
         else:
-            terminal_dirs.add(reaction_dir)
-            if protection == "pending_replay":
-                pending_replay_dirs.add(reaction_dir)
-    return active_dirs, terminal_dirs - active_dirs - pending_replay_dirs, pending_replay_dirs
+            terminal.add(reaction_dir)
+    terminal.difference_update(protected)
+    return _CleanupDirs(protected, terminal)
 
 
 def _snapshot_has_live_run_lock(snapshot: RunSnapshot) -> bool:
@@ -116,22 +118,16 @@ def _queue_generation_blocks_state_cleanup(
     )
 
 
-def _should_clear_snapshot(
-    snapshot: RunSnapshot,
-    *,
-    active_queue_reaction_dirs: set[str],
-    terminal_queue_reaction_dirs: set[str],
-    pending_replay_reaction_dirs: set[str],
-) -> bool:
+def _should_clear_snapshot(snapshot: RunSnapshot, dirs: _CleanupDirs) -> bool:
     status = snapshot.status
     reaction_dir = _resolved_path_text(str(snapshot.reaction_dir))
-    if reaction_dir in active_queue_reaction_dirs or reaction_dir in pending_replay_reaction_dirs:
+    if reaction_dir in dirs.protected:
         return False
     if status in TERMINAL_RUN_STATUS_VALUES:
         return True
     if status not in ACTIVE_RUN_STATUS_VALUES:
         return False
-    if reaction_dir not in terminal_queue_reaction_dirs:
+    if reaction_dir not in dirs.terminal_only:
         return False
     return not _snapshot_has_live_run_lock(snapshot)
 
@@ -196,21 +192,12 @@ def _snapshot_directory_is_current(
 
 
 def clear_terminal_run_states(allowed_root: Path) -> int:
-    (
-        active_queue_reaction_dirs,
-        terminal_queue_reaction_dirs,
-        pending_replay_reaction_dirs,
-    ) = _queue_cleanup_reaction_dirs(allowed_root)
+    dirs = _queue_cleanup_reaction_dirs(allowed_root)
     cleared_state_paths: set[str] = set()
     run_count = 0
 
     for snapshot in collect_run_snapshots(allowed_root):
-        if not _should_clear_snapshot(
-            snapshot,
-            active_queue_reaction_dirs=active_queue_reaction_dirs,
-            terminal_queue_reaction_dirs=terminal_queue_reaction_dirs,
-            pending_replay_reaction_dirs=pending_replay_reaction_dirs,
-        ):
+        if not _should_clear_snapshot(snapshot, dirs):
             continue
 
         state_path = snapshot.reaction_dir / RUN_STATE_FILE

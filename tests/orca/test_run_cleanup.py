@@ -447,16 +447,46 @@ def test_row_protection_drives_both_the_scan_and_the_locked_recheck(
     )
 
     assert run_cleanup._row_protection(entry) == protection
-    active, terminal, pending_replay = run_cleanup._queue_cleanup_reaction_dirs(queue_root)
+    dirs = run_cleanup._queue_cleanup_reaction_dirs(queue_root)
     resolved = str(reaction_dir.resolve())
-    assert (resolved in active, resolved in terminal, resolved in pending_replay) == (
-        protection == "active",
-        protection == "terminal",
-        protection == "pending_replay",
-    )
+    assert (resolved in dirs.protected) is (protection != "terminal")
+    assert (resolved in dirs.terminal_only) is (protection == "terminal")
     assert run_cleanup._queue_generation_blocks_state_cleanup(queue_root, resolved) is (
         protection != "terminal"
     )
+
+
+@pytest.mark.parametrize("protected_first", [False, True])
+@pytest.mark.parametrize("protected_status", ["pending", "running", "failed"])
+@pytest.mark.parametrize("state_status", ["running", "completed"])
+def test_protected_generation_keeps_shared_state_in_either_queue_order(
+    queue_root: Path, protected_first: bool, protected_status: str, state_status: str
+) -> None:
+    from orca_auto.core.queue.types import QueueStatus
+    from tests.conftest import enqueue_entry, make_queue_entry
+
+    job = queue_root / "shared"
+    _write_state(job, run_id="protected", status=state_status)
+    original = state_path(job).read_bytes()
+    terminal = make_queue_entry(queue_id="finished", reaction_dir=job, status=QueueStatus.COMPLETED)
+    protected = make_queue_entry(
+        queue_id="protected",
+        reaction_dir=job,
+        status=QueueStatus(protected_status),
+        metadata=(
+            {queue_entries.TERMINAL_REPLAY_METADATA_KEY: {"version": 1}}
+            if protected_status == "failed"
+            else None
+        ),
+    )
+    for entry in (protected, terminal) if protected_first else (terminal, protected):
+        enqueue_entry(queue_root, entry)
+
+    with patch.object(run_cleanup, "_open_stable_reaction_dir") as open_dir:
+        assert run_cleanup.clear_terminal_records(queue_root) == (1, 0, 0)
+        open_dir.assert_not_called()
+    assert state_path(job).read_bytes() == original
+    assert [row.queue_id for row in queue_adapter.list_queue(queue_root)] == ["protected"]
 
 
 def test_clear_terminal_state_preserves_active_queue_finalization_window(
