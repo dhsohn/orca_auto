@@ -38,6 +38,7 @@ from orca_auto.core.artifacts import EXECUTION_PROVENANCE_FILE, RUN_REPORT_JSON_
 from orca_auto.core.statuses import STATUS_PENDING, STATUS_QUEUED
 from orca_auto.core.utils import copy_dict_or_empty as _dict
 from orca_auto.core.utils import normalize_text
+from orca_auto.core.utils.persistence import file_signature
 
 from .completion_rules import completion_mode, geometry_scope
 from .out_analyzer import analyze_output
@@ -172,19 +173,7 @@ def artifact_receipt(
         with resolved.open("rb") as stream:
             content.consume(stream)
         after = resolved.stat()
-        if (
-            before.st_dev,
-            before.st_ino,
-            before.st_size,
-            before.st_mtime_ns,
-            before.st_ctime_ns,
-        ) != (
-            after.st_dev,
-            after.st_ino,
-            after.st_size,
-            after.st_mtime_ns,
-            after.st_ctime_ns,
-        ) or content.size != before.st_size:
+        if file_signature(before) != file_signature(after) or content.size != before.st_size:
             raise ValueError
     except FileNotFoundError:
         return _unavailable_receipt(

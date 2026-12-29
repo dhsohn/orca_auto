@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Literal, TypeVar
 
 from ..utils.lock import FileLockTimeoutError, file_lock
-from ..utils.persistence import now_utc_iso, resolve_root_path
+from ..utils.persistence import FileSignature, file_signature, now_utc_iso, resolve_root_path
 from .deferral import ADMISSION_DEFERRAL_METADATA_KEY, queue_entry_admission_is_deferred
 from .persistence import (
     QUEUE_LOCK_NAME,
@@ -407,14 +407,14 @@ class QueueCancellationProbe:
         self.queue_id = queue_id
         self.accept_entry_fn = accept_entry_fn
         # None means uninitialized. A missing file caches (None, False).
-        self._cached: tuple[tuple[int, ...] | None, bool] | None = None
+        self._cached: tuple[FileSignature | None, bool] | None = None
 
-    def _file_signature(self) -> tuple[int, ...] | None:
+    def _file_signature(self) -> FileSignature | None:
         try:
             stat = queue_path(self.root).stat()
         except FileNotFoundError:
             return None
-        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        return file_signature(stat)
 
     def __call__(self) -> bool:
         signature = self._file_signature()

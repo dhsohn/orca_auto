@@ -21,6 +21,7 @@ from orca_auto.core.admission import (
 )
 from orca_auto.core.admission.persistence import ADMISSION_LOCK_NAME
 from orca_auto.core.config.files import ORCA_AUTO_CONFIG_ENV_VAR, YAML_CONFIG_LOAD_EXCEPTIONS
+from orca_auto.core.utils.persistence import FileSignature, file_signature
 from orca_auto.orca.config import load_config
 
 
@@ -28,7 +29,7 @@ from orca_auto.orca.config import load_config
 class _WorkerBinding:
     unit: str
     config: Path
-    config_identity: tuple[int, int, int, int, int]
+    config_identity: FileSignature
     admission_root: Path
     pid: int
     start_ticks: int | None
@@ -86,11 +87,11 @@ def _verify_worker_command(
         raise ValueError(f"Unsupported worker command or custom configuration override for {unit}.")
 
 
-def _config_identity(config: Path) -> tuple[int, int, int, int, int]:
+def _config_identity(config: Path) -> FileSignature:
     info = config.lstat()
     if not stat.S_ISREG(info.st_mode) or config.resolve(strict=True) != config:
         raise ValueError("Service configuration identity changed.")
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    return file_signature(info)
 
 
 def _worker_process_identity(

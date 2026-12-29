@@ -11,6 +11,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, TypeVar, cast
 
+from orca_auto.core.utils.persistence import FileSignature, file_signature
+
 from .completion_rules import geometry_scope
 from .frequencies import FrequencyAnalysis, parse_frequency_analysis_text
 from .orca_opt_progress import OptProgress, parse_opt_progress_text
@@ -111,22 +113,13 @@ class _ParsedOutput:
     derived: dict[Callable[[str], object], object] = field(default_factory=dict)
 
 
-# One version of one output file: path, device, inode, size, mtime_ns, ctime_ns.
-# Size and mtime alone can survive a replacement (a rewrite that keeps the
-# length, then ``os.utime`` back); the inode and ctime cannot be set that way.
-_OutputVersion = tuple[str, int, int, int, int, int]
+# Keep the path in the cache key alongside the observed file signature.
+_OutputVersion = tuple[str, *FileSignature]
 
 
 def _output_version(out_path: Path) -> _OutputVersion:
     stat = out_path.stat()
-    return (
-        str(out_path),
-        stat.st_dev,
-        stat.st_ino,
-        stat.st_size,
-        stat.st_mtime_ns,
-        stat.st_ctime_ns,
-    )
+    return (str(out_path), *file_signature(stat))
 
 
 def _read_output_version(out_path: Path) -> tuple[_OutputVersion | None, str]:
