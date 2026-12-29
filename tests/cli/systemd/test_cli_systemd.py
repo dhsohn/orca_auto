@@ -1056,6 +1056,26 @@ def _healthy_worker_only_statuses() -> tuple[Any, ...]:
     )
 
 
+def test_service_status_missing_engines_takes_priority_over_stale_worker(capsys: Any) -> None:
+    runtime, _, worker = _healthy_worker_only_statuses()
+    result = cli_systemd_status.cmd_service_status(
+        Namespace(target_user="alice", json=True),
+        deps=cli_systemd_status.ServiceStatusDeps(
+            which=lambda name: "/bin/systemctl",
+            collect_service_status=lambda user, run: (runtime, worker),
+            collect_worker_staleness=lambda statuses, run: (None, ("worker stale",)),
+        ),
+    )
+
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert result == 1
+    assert payload["ok"] is False
+    assert payload["mode"] == "worker-only"
+    assert payload["error"] == "required services are not active"
+    assert "worker stale" in captured.err
+
+
 def test_cmd_service_status_judges_only_units_and_worker_freshness(capsys: Any) -> None:
     # The command is the cutover gate for a prepared runtime; the invoking
     # interpreter's own distribution metadata (a dev-checkout concern) is not
