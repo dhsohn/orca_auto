@@ -32,11 +32,15 @@ _STUB_CONFIG = CommandConfig(
 @pytest.fixture(autouse=True)
 def _stub_command_config(monkeypatch: pytest.MonkeyPatch) -> None:
     """Commands here read a fixed config; ``_use_real_config`` restores resolution."""
-    monkeypatch.setattr(cli_queue, "resolve_command_config", lambda args: _STUB_CONFIG)
+    monkeypatch.setattr(
+        cli_queue, "load_command_config_or_report", lambda args, *, json_output: _STUB_CONFIG
+    )
 
 
 def _use_real_config(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cli_queue, "resolve_command_config", cli_handlers.resolve_command_config)
+    monkeypatch.setattr(
+        cli_queue, "load_command_config_or_report", cli_handlers.load_command_config_or_report
+    )
 
 
 def _strip_ansi(text: str) -> str:

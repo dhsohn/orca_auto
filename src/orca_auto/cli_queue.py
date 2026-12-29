@@ -16,7 +16,7 @@ from typing import Any
 from orca_auto import terminal, terminal_table
 from orca_auto.activity import cancel_activity, clear_activities, list_activities
 from orca_auto.activity_rendering import EMPTY_QUEUE_MESSAGE, queue_clear_lines, queue_list_table
-from orca_auto.cli_handlers import CommandConfigError, resolve_command_config
+from orca_auto.cli_handlers import load_command_config_or_report
 from orca_auto.core import statuses as _s
 from orca_auto.core.config.files import YAML_CONFIG_LOAD_EXCEPTIONS
 from orca_auto.core.indexing import JobLocationIndexError
@@ -172,11 +172,8 @@ def _print_queue_list_text(*, payload: dict[str, Any]) -> int:
 
 def cmd_queue_list(args: Any) -> int:
     json_output = bool(getattr(args, "json", False))
-    try:
-        # One config for the rows and the global active count.
-        config = resolve_command_config(args)
-    except CommandConfigError as exc:
-        emit_error(exc, hint=exc.hint, json_output=json_output)
+    config = load_command_config_or_report(args, json_output=json_output)
+    if config is None:
         return 1
 
     limit = int(getattr(args, "limit", 0) or 0)
@@ -245,10 +242,8 @@ def _emit_queue_cancel(payload: dict[str, Any], error: str, *, json_output: bool
 
 def cmd_queue_cancel(args: Any) -> int:
     json_output = bool(getattr(args, "json", False))
-    try:
-        config = resolve_command_config(args)
-    except CommandConfigError as exc:
-        emit_error(exc, hint=exc.hint, json_output=json_output)
+    config = load_command_config_or_report(args, json_output=json_output)
+    if config is None:
         return 1
     try:
         payload, error = cancel_activity(target=args.target, runs_root=config.runs_root)

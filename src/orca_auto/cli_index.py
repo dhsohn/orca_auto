@@ -6,7 +6,7 @@ import argparse
 from collections import Counter
 from typing import TYPE_CHECKING, Any
 
-from orca_auto.cli_handlers import CommandConfigError, resolve_command_config
+from orca_auto.cli_handlers import load_command_config_or_report
 from orca_auto.core.indexing import (
     JobLocationIndexError,
     JobLocationPruneResult,
@@ -67,13 +67,11 @@ def _index_error(exc: JobLocationIndexError | OSError, *, json_output: bool) -> 
 
 def cmd_index_prune(args: argparse.Namespace) -> int:
     json_output = bool(getattr(args, "json", False))
-    try:
-        root = resolve_command_config(args).runs_root
-    except CommandConfigError as exc:
-        emit_error(exc, hint=exc.hint, json_output=json_output)
+    config = load_command_config_or_report(args, json_output=json_output)
+    if config is None:
         return 1
     try:
-        result = prune_job_locations(root, apply=bool(getattr(args, "apply", False)))
+        result = prune_job_locations(config.runs_root, apply=bool(getattr(args, "apply", False)))
     except (JobLocationIndexError, OSError) as exc:
         return _index_error(exc, json_output=json_output)
     return _emit_index_prune(result, json_output=json_output)
@@ -147,13 +145,13 @@ def cmd_index_rebuild(args: argparse.Namespace) -> int:
     from orca_auto.orca.job_locations import rebuild_job_location_records
 
     json_output = bool(getattr(args, "json", False))
-    try:
-        root = resolve_command_config(args).runs_root
-    except CommandConfigError as exc:
-        emit_error(exc, hint=exc.hint, json_output=json_output)
+    config = load_command_config_or_report(args, json_output=json_output)
+    if config is None:
         return 1
     try:
-        result = rebuild_job_location_records(root, apply=not bool(getattr(args, "dry_run", False)))
+        result = rebuild_job_location_records(
+            config.runs_root, apply=not bool(getattr(args, "dry_run", False))
+        )
     except (JobLocationIndexError, OSError) as exc:
         return _index_error(exc, json_output=json_output)
     return _emit_index_rebuild(result, json_output=json_output)
