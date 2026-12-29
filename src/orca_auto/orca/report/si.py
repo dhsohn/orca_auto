@@ -28,6 +28,7 @@ from ..parser import OrcaResult
 from ..route_rules import RouteFacts
 from ..statuses import RunStatus
 from ._route import selected_route
+from ._thermochemistry import thermochemistry_rows
 from .attempts import optional_final_output
 from .irc import parse_irc_output
 from .path import IrcPathPoint, path_endpoints, path_marker_point
@@ -99,18 +100,7 @@ def render_si_block_md(block: evidence.OrcaStructureEvidence) -> str:
         charge_line += f"  ({result.formula})"
     lines.append(charge_line)
 
-    # Label H/G with the temperature only when the output stated one; an SI
-    # must not assert 298.15 K for a run whose thermochemistry line was not
-    # parsed — the job may have used %freq Temp.
-    temp = result.thermo_temperature_k
-    temp_label = f" ({temp:.2f} K)" if temp is not None else ""
-    rows: list[tuple[str, float | None]] = [
-        ("E(el)", result.energy_hartree),
-        ("ZPE correction", result.zpe_correction),
-        (f"H{temp_label}", result.enthalpy),
-        (f"G{temp_label}", result.gibbs_energy),
-        ("G-E(el)", result.gibbs_correction),
-    ]
+    rows = (("E(el)", result.energy_hartree), *thermochemistry_rows(result))
     width = max(len(label) for label, _ in rows)
     for label, value in rows:
         if value is None:

@@ -23,6 +23,7 @@ from ..evidence import (
 from ..frequencies import ModeSummary, mode_summaries
 from ..parser import OrcaResult
 from ..route_rules import RouteFacts
+from ._thermochemistry import thermochemistry_rows
 from .attempts import (
     AttemptReportRow,
     attempt_chain_section,
@@ -101,16 +102,7 @@ def _energy_rows(result: OrcaResult) -> list[tuple[str, str, str]]:
         if result.energy_ev is not None and result.energy_kcalmol is not None:
             sub = f"{result.energy_ev:.4f} eV · {result.energy_kcalmol:.2f} kcal·mol⁻¹"
         rows.append(("E(el)", f"{result.energy_hartree:.6f} Eh", sub))
-    # Same rule as the SI block: no temperature label unless the output
-    # actually stated one.
-    temp = result.thermo_temperature_k
-    temp_label = f" ({temp:.2f} K)" if temp is not None else ""
-    for label, value in (
-        ("ZPE correction", result.zpe_correction),
-        (f"H{temp_label}", result.enthalpy),
-        (f"G{temp_label}", result.gibbs_energy),
-        ("G-E(el)", result.gibbs_correction),
-    ):
+    for label, value in thermochemistry_rows(result):
         if value is not None:
             rows.append((label, f"{value:.6f} Eh", ""))
     return rows

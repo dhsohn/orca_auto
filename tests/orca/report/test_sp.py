@@ -8,9 +8,12 @@ from typing import Any
 
 import pytest
 
+from orca_auto.orca.evidence import OrcaStructureEvidence
+from orca_auto.orca.parser import OrcaResult
 from orca_auto.orca.report.composer import collect_html_report_parts
 from orca_auto.orca.report.publication import write_job_html_report, write_report_files
-from orca_auto.orca.report.sp import SpReportData
+from orca_auto.orca.report.si import render_si_block_md
+from orca_auto.orca.report.sp import SpReportData, _energy_rows
 from tests.engine_artifact_helpers import bind_report_generation, report_generation_target
 from tests.orca_output_helpers import sp_out_text
 
@@ -371,3 +374,41 @@ def test_gradient_report_is_not_labeled_energy_only_sp(tmp_path: Path, keyword: 
 def test_commented_gradient_keyword_keeps_sp_report(tmp_path: Path, route: str) -> None:
     state = _job_dir(tmp_path, inp_text=route + "\n", out_text=sp_out_text())
     assert not _sp_data(tmp_path, state).is_engrad
+
+
+@pytest.mark.parametrize(
+    ("temperature", "suffix"),
+    [(None, ""), (0.0, " (0.00 K)"), (350.126, " (350.13 K)")],
+)
+@pytest.mark.parametrize("include_zpe", [False, True])
+def test_html_and_si_share_thermochemistry_order_and_temperature(
+    temperature: float | None, suffix: str, include_zpe: bool
+) -> None:
+    result = OrcaResult(
+        source_path="job.out",
+        energy_hartree=-2.0,
+        energy_ev=-54.4228,
+        energy_kcalmol=-1255.02,
+        thermo_temperature_k=temperature,
+        zpe_correction=0.0 if include_zpe else None,
+        enthalpy=-1.9,
+        gibbs_energy=-1.95,
+        gibbs_correction=0.05,
+    )
+    block = OrcaStructureEvidence("job", "sp", result, None, None)
+    expected = [("E(el)", "-2.000000 Eh", "-54.4228 eV · -1255.02 kcal·mol⁻¹")]
+    if include_zpe:
+        expected.append(("ZPE correction", "0.000000 Eh", ""))
+    expected.extend(
+        [
+            (f"H{suffix}", "-1.900000 Eh", ""),
+            (f"G{suffix}", "-1.950000 Eh", ""),
+            ("G-E(el)", "0.050000 Eh", ""),
+        ]
+    )
+
+    assert _energy_rows(result) == expected
+    # The SI block reserves the ZPE label width even when that measurement is absent.
+    assert render_si_block_md(block).splitlines()[3:] == [
+        f"{label:<14} = {value:>19}" for label, value, _ in expected
+    ]
