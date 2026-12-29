@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+
+from orca_auto.core.utils.coercion import positive_int
 
 from .input_blocks import InputSource, ParsedInput, parse_input, set_block_key_value
 from .input_syntax import (
@@ -67,57 +70,27 @@ def read_maxcore(lines: InputSource) -> int | None:
 
 
 def read_nprocs(lines: InputSource) -> int | None:
-    # An explicit %pal block wins over the route-line shorthand; fall back to
-    # "! PALn" so a PAL-only input is not treated as having no nprocs (which would
-    # inject a conflicting %pal block and compute the wrong resource_request).
+    """Return the largest positive count across block and route directives."""
     parsed = parse_input(lines)
-    values = [
+    # Parsed block rows already exclude comments and text after the block ends.
+    rows = (row.text for block in parsed.blocks_named("pal") for row in block.rows)
+    block_count = _max_nprocs(NPROCS_RE, rows)
+    route_count = _max_nprocs(PAL_ROUTE_RE, parsed.route_lines)
+    return max((n for n in (block_count, route_count) if n is not None), default=None)
+
+
+def _max_nprocs(pattern: re.Pattern[str], lines: Iterable[str]) -> int | None:
+    counts = (
         value
-        for value in (
-            _read_nprocs_from_pal_block(parsed),
-            _read_nprocs_from_pal_shorthand(parsed),
-        )
-        if value is not None
-    ]
-    return max(values) if values else None
-
-
-def _read_nprocs_from_pal_shorthand(parsed: ParsedInput) -> int | None:
-    values: list[int] = []
-    for route in parsed.route_lines:
-        for match in PAL_ROUTE_RE.finditer(route):
-            try:
-                value = int(match.group(1))
-            except ValueError:
-                continue
-            if value > 0:
-                values.append(value)
-    return max(values) if values else None
-
-
-def _read_nprocs_from_pal_block(parsed: ParsedInput) -> int | None:
-    # The block scan owns the block-termination rule (inline ``end``, ``end``
-    # lines, the next ``%`` directive or the geometry section cutting an
-    # unterminated block) and already drops ``# ... #`` and trailing comments.
-    values = [
-        value
-        for block in parsed.blocks_named("pal")
-        for row in block.rows
-        if (value := read_nprocs_from_text(row.text)) is not None
-    ]
-    return max(values) if values else None
+        for line in lines
+        for match in pattern.finditer(line)
+        if (value := positive_int(match.group(1))) is not None
+    )
+    return max(counts, default=None)
 
 
 def read_nprocs_from_text(text: str) -> int | None:
-    values: list[int] = []
-    for match in NPROCS_RE.finditer(text):
-        try:
-            value = int(match.group(1))
-        except ValueError:
-            continue
-        if value > 0:
-            values.append(value)
-    return max(values) if values else None
+    return _max_nprocs(NPROCS_RE, (text,))
 
 
 def maxcore_mb_per_core(*, max_memory_gb: int, max_cores: int) -> int:
