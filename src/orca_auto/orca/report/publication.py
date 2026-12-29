@@ -204,17 +204,13 @@ def _published_observation(generation_dir: Path) -> tuple[str, dict[str, Any]] |
 
 def _prepare_execution_provenance(
     generation_target: GenerationTarget,
-    payload: Mapping[str, Any],
+    expected: bytes,
     *,
     terminal_published: bool,
 ) -> None:
     """Write provenance before its receipt is built, or verify the pinned bytes."""
-    provenance = _dict(_dict(payload.get("engine_payload")).get("execution_provenance"))
-    if not provenance.get("source_inputs"):
-        return
     generation_dir, _ = generation_target
     path = generation_dir / EXECUTION_PROVENANCE_FILE
-    expected = machine_json_bytes(provenance)
     if not terminal_published:
         write_generation_bytes(generation_target, path, expected)
         return
@@ -254,9 +250,13 @@ def write_report_json(
         return None
     generation_dir, _ = generation_target
     existing_terminal = _published_terminal_observation(generation_dir)
-    _prepare_execution_provenance(
-        generation_target, report_payload, terminal_published=existing_terminal is not None
-    )
+    provenance = _dict(_dict(report_payload.get("engine_payload")).get("execution_provenance"))
+    if provenance.get("source_inputs"):
+        _prepare_execution_provenance(
+            generation_target,
+            machine_json_bytes(provenance),
+            terminal_published=existing_terminal is not None,
+        )
     observation = build_machine_observation(generation_dir, report_payload, reports=reports)
     if before_write is not None:
         before_write()
