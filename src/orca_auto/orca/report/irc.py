@@ -57,7 +57,7 @@ from .render import (
     relative_energy_cycle_chart_svg,
     status_badges,
 )
-from .settings import ReportSetting, match_dotted_setting, settings_table_html
+from .settings import ReportSetting, iter_settings_lines, match_dotted_setting, settings_table_html
 
 # The IRC driver announces itself with a banner and prints its settings as
 # dotted rows up to the first blank line; there is no "IRC settings" header.
@@ -271,7 +271,7 @@ def irc_report_component(
 def _parse_irc_settings(text: str) -> tuple[ReportSetting, ...]:
     settings: list[ReportSetting] = []
     in_settings = False
-    for line in text.splitlines():
+    for line in iter_settings_lines(text):
         if not in_settings:
             if _IRC_SETTINGS_HEADER_RE.search(line):
                 in_settings = True

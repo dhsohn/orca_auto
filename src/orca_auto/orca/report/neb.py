@@ -49,7 +49,7 @@ from .render import (
     relative_energy_cycle_chart_svg,
     status_badges,
 )
-from .settings import ReportSetting, match_dotted_setting, settings_table_html
+from .settings import ReportSetting, iter_settings_lines, match_dotted_setting, settings_table_html
 
 _NEB_SETTINGS_HEADER_RE = re.compile(r"^\s*NEB settings\s*$", re.IGNORECASE)
 _HEI_HEADER_RE = re.compile(r"\bE\(HEI\)-E\(0\)", re.IGNORECASE)
@@ -272,7 +272,7 @@ def _parse_ts_refinement_steps(text: str) -> tuple[tuple[int, float], ...]:
 def _parse_neb_settings(text: str) -> tuple[ReportSetting, ...]:
     settings: list[ReportSetting] = []
     in_settings = False
-    for line in text.splitlines():
+    for line in iter_settings_lines(text):
         if _NEB_SETTINGS_HEADER_RE.match(line):
             in_settings = True
             continue
