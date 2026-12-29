@@ -839,3 +839,37 @@ def test_clear_terminal_scopes_keep_last_to_selected_entries(
     )
     remaining = store.list_queue(tmp_path)
     assert [entry.queue_id for entry in remaining] == ["q-foreign-new", "q-owned-new"]
+
+
+def test_clear_terminal_reports_removed_rows_in_queue_order(tmp_path: Path) -> None:
+    def completed(queue_id: str, second: int) -> dict[str, object]:
+        return _entry(
+            queue_id,
+            status=QueueStatus.COMPLETED,
+            finished_at=f"2026-04-19T00:00:{second:02d}+00:00",
+        )
+
+    rows = [
+        completed("q-old", 1),
+        _entry("q-active", status=QueueStatus.RUNNING),
+        completed("q-keep", 2),
+        completed("q-new-b", 3),
+        completed("q-new-a", 3),
+    ]
+    _queue_file(tmp_path).write_text(json.dumps(rows), encoding="utf-8")
+    removed: list[QueueEntry] = []
+
+    count = store.clear_terminal(
+        tmp_path,
+        keep_last=1,
+        retain_entry_fn=lambda entry: entry.queue_id == "q-keep",
+        after_save_fn=removed.extend,
+    )
+
+    assert count == 2
+    assert [entry.queue_id for entry in removed] == ["q-old", "q-new-a"]
+    assert [entry.queue_id for entry in store.list_queue(tmp_path)] == [
+        "q-active",
+        "q-keep",
+        "q-new-b",
+    ]

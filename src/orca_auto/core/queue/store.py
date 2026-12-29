@@ -279,13 +279,13 @@ def clear_terminal(
         return 0
     removed_entries: list[QueueEntry] = []
 
+    def selected(entry: QueueEntry) -> bool:
+        return entry.status in TERMINAL_QUEUE_STATUSES and (
+            select_entry_fn is None or select_entry_fn(entry)
+        )
+
     def clear(entries: list[QueueEntry]) -> tuple[int, bool]:
-        terminal_entries = [
-            entry
-            for entry in entries
-            if entry.status in TERMINAL_QUEUE_STATUSES
-            and (select_entry_fn is None or select_entry_fn(entry))
-        ]
+        terminal_entries = [entry for entry in entries if selected(entry)]
         if not terminal_entries:
             return 0, False
 
@@ -295,27 +295,23 @@ def clear_terminal(
                 entry.queue_id for entry in terminal_entries if retain_entry_fn(entry)
             )
         if keep_last > 0:
-            terminal_entries = sorted(
-                terminal_entries,
+            terminal_entries.sort(
                 key=lambda entry: (_entry_timestamp(entry), entry.queue_id),
                 reverse=True,
             )
             kept_terminal_ids.update(entry.queue_id for entry in terminal_entries[:keep_last])
 
-        kept_entries = [
-            entry
-            for entry in entries
-            if entry.status not in TERMINAL_QUEUE_STATUSES
-            or (select_entry_fn is not None and not select_entry_fn(entry))
-            or entry.queue_id in kept_terminal_ids
-        ]
-        removed_count = len(entries) - len(kept_entries)
-        if removed_count <= 0:
+        # Partition the original order, not the recency order used for keep_last.
+        kept_entries: list[QueueEntry] = []
+        for entry in entries:
+            if selected(entry) and entry.queue_id not in kept_terminal_ids:
+                removed_entries.append(entry)
+            else:
+                kept_entries.append(entry)
+        if not removed_entries:
             return 0, False
-        kept_ids = {entry.queue_id for entry in kept_entries}
-        removed_entries.extend(entry for entry in entries if entry.queue_id not in kept_ids)
         entries[:] = kept_entries
-        return removed_count, True
+        return len(removed_entries), True
 
     removed_count = mutate_entries(
         resolved_root,
