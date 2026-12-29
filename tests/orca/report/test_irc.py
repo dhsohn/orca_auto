@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -529,3 +530,34 @@ def test_irc_result_parse_error_is_not_treated_as_missing_output(
         _irc_data(tmp_path, state)
     with pytest.raises(ValueError, match="invalid result"):
         si.collect_irc_si_block(tmp_path, state, route_facts(selected))
+
+
+@pytest.mark.parametrize(
+    ("method", "basis", "level"),
+    [("M<", "B", "M&lt;/B"), ("", "B", "B"), ("M", "", "M"), ("", "", "")],
+)
+def test_irc_summary_and_card_use_report_level(
+    tmp_path: Path, method: str, basis: str, level: str
+) -> None:
+    _, state = _completed_irc_job(tmp_path)
+    data = _irc_data(tmp_path, state)
+    assert data.result is not None
+    result = replace(
+        data.result,
+        energy_hartree=-1.23456789,
+        solvation="water",
+        charge=-1,
+        multiplicity=2,
+        electronic_state_verified=False,
+    )
+    data = replace(data, method=method, basis_set=basis, result=result)
+    summary = irc._calculation_summary_html(data)
+    cards = irc._irc_metric_cards(data, is_primary=True, optimization_elsewhere=False)
+    if level:
+        assert f"<th>Level</th><td>{level}</td>" in summary
+    else:
+        assert "<th>Level</th>" not in summary
+    assert "<th>Charge / multiplicity</th><td>unavailable</td>" in summary
+    assert "<td>-1.23456789 Eh</td>" in summary
+    note = f'<div class="metric-note">{level}</div>' if level else ""
+    assert f"-1.234568 <small>Eh</small></div>{note}</div>" in cards

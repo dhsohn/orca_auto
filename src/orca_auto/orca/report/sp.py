@@ -37,6 +37,9 @@ from .modes import vibrational_summary_section
 from .render import (
     ReportComponent,
     ReportHeader,
+    calculation_level,
+    charge_multiplicity_text,
+    final_energy_card,
     job_meta_html,
     metric_card,
     status_badges,
@@ -130,20 +133,11 @@ def _metric_cards(data: SpReportData) -> str:
     cards: list[str] = []
     result = data.result
     if result is not None and result.energy_hartree is not None:
-        level = "/".join(part for part in (result.method, result.basis_set) if part)
-        if result.solvation:
-            level = f"{level} · {result.solvation}" if level else result.solvation
-        cards.append(
-            metric_card("Final energy", f"{result.energy_hartree:.6f} <small>Eh</small>", level)
-        )
+        level = calculation_level(result.method, result.basis_set, solvation=result.solvation)
+        cards.append(final_energy_card(result.energy_hartree, level))
     if result is not None and result.n_atoms:
         note = " · ".join(part for part in (result.formula, f"{result.n_atoms} atoms") if part)
-        electronic_state = (
-            f"{result.charge} / {result.multiplicity}"
-            if result.electronic_state_verified
-            else "unavailable"
-        )
-        cards.append(metric_card("Charge / multiplicity", electronic_state, note))
+        cards.append(metric_card("Charge / multiplicity", charge_multiplicity_text(result), note))
     if data.imaginary_count is not None:
         cards.append(
             metric_card(

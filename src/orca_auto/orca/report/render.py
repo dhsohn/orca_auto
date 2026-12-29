@@ -12,7 +12,7 @@ import html
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from ..parser import KCAL_PER_HARTREE
+from ..parser import KCAL_PER_HARTREE, OrcaResult
 from ..statuses import RunStatus
 
 REASON_NOTES = {
@@ -159,6 +159,21 @@ def metric_card(label: str, value_html: str, note: str) -> str:
         f'<div class="metric-value">{value_html}</div>'
         f"{note_html}</div>"
     )
+
+
+def calculation_level(method: str, basis_set: str, *, solvation: str = "") -> str:
+    level = "/".join(part for part in (method, basis_set) if part)
+    return " · ".join(part for part in (level, solvation) if part)
+
+
+def charge_multiplicity_text(result: OrcaResult) -> str:
+    if not result.electronic_state_verified:
+        return "unavailable"
+    return f"{result.charge} / {result.multiplicity}"
+
+
+def final_energy_card(energy_hartree: float, level: str) -> str:
+    return metric_card("Final energy", f"{energy_hartree:.6f} <small>Eh</small>", level)
 
 
 def verdict_note(reason: str, fallback_reason: str = "") -> str:

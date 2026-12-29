@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,7 @@ from orca_auto.orca.parser import OrcaResult
 from orca_auto.orca.report.composer import collect_html_report_parts
 from orca_auto.orca.report.publication import write_job_html_report, write_report_files
 from orca_auto.orca.report.si import render_si_block_md
-from orca_auto.orca.report.sp import SpReportData, _energy_rows
+from orca_auto.orca.report.sp import SpReportData, _energy_rows, _metric_cards
 from tests.engine_artifact_helpers import bind_report_generation, report_generation_target
 from tests.orca_output_helpers import sp_out_text
 
@@ -412,3 +413,33 @@ def test_html_and_si_share_thermochemistry_order_and_temperature(
     assert render_si_block_md(block).splitlines()[3:] == [
         f"{label:<14} = {value:>19}" for label, value, _ in expected
     ]
+
+
+@pytest.mark.parametrize(
+    ("method", "basis", "solvent", "note"),
+    [
+        ("M", "B", "S&", "M/B · S&amp;"),
+        ("M", "", "", "M"),
+        ("", "B", "S", "B · S"),
+        ("", "", "S", "S"),
+        ("", "", "", ""),
+    ],
+)
+def test_sp_final_energy_note(
+    tmp_path: Path, method: str, basis: str, solvent: str, note: str
+) -> None:
+    data = _sp_data(tmp_path, _job_dir(tmp_path, inp_text=_SP_INP, out_text=sp_out_text()))
+    assert data.result is not None
+    result = replace(
+        data.result,
+        method=method,
+        basis_set=basis,
+        solvation=solvent,
+        charge=-1,
+        multiplicity=2,
+        electronic_state_verified=True,
+    )
+    cards = _metric_cards(replace(data, result=result))
+    note_html = f'<div class="metric-note">{note}</div>' if note else ""
+    assert f"-1234.567890 <small>Eh</small></div>{note_html}</div>" in cards
+    assert '<div class="metric-value">-1 / 2</div>' in cards

@@ -50,6 +50,9 @@ from .path import (
 from .render import (
     ReportComponent,
     ReportHeader,
+    calculation_level,
+    charge_multiplicity_text,
+    final_energy_card,
     job_meta_html,
     metric_card,
     relative_energy_cycle_chart_svg,
@@ -389,22 +392,13 @@ def _optimization_section_html(data: IrcReportData) -> str:
 
 def _calculation_summary_html(data: IrcReportData) -> str:
     rows: list[tuple[str, str]] = []
-    level = "/".join(part for part in (data.method, data.basis_set) if part)
+    level = calculation_level(data.method, data.basis_set)
     if level:
         rows.append(("Level", level))
     if data.formula:
         rows.append(("Formula", data.formula))
     if data.result is not None:
-        rows.append(
-            (
-                "Charge / multiplicity",
-                (
-                    f"{data.result.charge} / {data.result.multiplicity}"
-                    if data.result.electronic_state_verified
-                    else "unavailable"
-                ),
-            )
-        )
+        rows.append(("Charge / multiplicity", charge_multiplicity_text(data.result)))
         if data.result.energy_hartree is not None:
             rows.append(("Final energy", f"{data.result.energy_hartree:.8f} Eh"))
     if not rows:
@@ -447,12 +441,8 @@ def _irc_metric_cards(
             metric_card(label, f"{endpoint.relative_kcal:+.2f} <small>kcal/mol</small>", note)
         )
     if is_primary and data.result is not None and data.result.energy_hartree is not None:
-        level = "/".join(part for part in (data.method, data.basis_set) if part)
-        cards.append(
-            metric_card(
-                "Final energy", f"{data.result.energy_hartree:.6f} <small>Eh</small>", level
-            )
-        )
+        level = calculation_level(data.method, data.basis_set)
+        cards.append(final_energy_card(data.result.energy_hartree, level))
     if not optimization_elsewhere and data.optimization_steps:
         cards.append(
             metric_card(

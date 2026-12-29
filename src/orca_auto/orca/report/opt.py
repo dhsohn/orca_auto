@@ -26,6 +26,7 @@ from .modes import vibrational_summary_section
 from .render import (
     ReportComponent,
     ReportHeader,
+    final_energy_card,
     job_meta_html,
     metric_card,
     relative_energy_cycle_chart_svg,
@@ -142,13 +143,8 @@ def _metric_cards(data: OptReportData, *, is_primary: bool, irc_present: bool) -
     # An IRC facet shows the final energy and frequencies itself.
     cards = []
     if not irc_present and data.final_energy is not None:
-        cards.append(
-            metric_card(
-                "Final energy",
-                f"{data.final_energy:.6f} <small>Eh</small>",
-                f"{data.method}/{data.basis_set}" if data.method and data.basis_set else "",
-            )
-        )
+        level = f"{data.method}/{data.basis_set}" if data.method and data.basis_set else ""
+        cards.append(final_energy_card(data.final_energy, level))
     if data.steps:
         cards.append(
             metric_card(
