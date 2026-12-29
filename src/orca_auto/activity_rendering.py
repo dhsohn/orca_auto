@@ -14,7 +14,6 @@ from orca_auto.terminal_table import display_width, fit_cell
 EMPTY_QUEUE_MESSAGE = "No matching activities."
 
 # Queue table columns in display order and their headers.
-QUEUE_COLUMNS = ("status", "name", "detail", "id", "elapsed")
 QUEUE_HEADERS = {
     "status": "Status",
     "name": "Name",
@@ -22,13 +21,19 @@ QUEUE_HEADERS = {
     "id": "ID",
     "elapsed": "Elapsed",
 }
+QUEUE_COLUMNS = tuple(QUEUE_HEADERS)
+_QUEUE_SOFT_CAPS = {"detail": 36, "name": 32}
 # Gap rendered between adjacent table columns.
 QUEUE_COLUMN_GAP = "  "
 # Smallest width each flexible column may shrink to under terminal-width
 # pressure, and the order in which columns surrender space (least essential
 # first). ``id`` shrinks last because it doubles as the ``queue cancel`` target.
 QUEUE_MIN_WIDTHS = {"detail": 6, "name": 8, "id": 8}
-QUEUE_SHRINK_ORDER = ("detail", "name", "id")
+QUEUE_SHRINK_ORDER = tuple(QUEUE_MIN_WIDTHS)
+_TABLE_GAPS = display_width(QUEUE_COLUMN_GAP) * (len(QUEUE_COLUMNS) - 1)
+# Keep the existing extra spacing allowance when fitting the flexible columns.
+# It affects the shrink threshold but is not printed in the divider.
+_FLEXIBLE_GAPS = display_width(QUEUE_COLUMN_GAP) * (len(QUEUE_SHRINK_ORDER) - 1)
 
 
 @dataclass(frozen=True)
@@ -54,55 +59,33 @@ class QueueListTable:
         return f"active_simulations: {self.active_simulations}"
 
 
-def _fit_flexible_widths(widths: dict[str, int], *, max_total: int | None) -> dict[str, int]:
-    """Shrink flexible columns so the rendered row fits ``max_total`` columns.
-
-    Columns are reduced in ``QUEUE_SHRINK_ORDER`` down to ``QUEUE_MIN_WIDTHS``;
-    if the row still overflows after every column hits its floor the widths are
-    left at their minimums (the row may wrap, but never silently misaligns).
-    """
-
-    if max_total is None:
-        return widths
-    gaps = QUEUE_COLUMN_GAP * (len(widths) - 1)
-    overflow = sum(widths.values()) + display_width(gaps) - max_total
-    if overflow <= 0:
-        return widths
-    adjusted = dict(widths)
-    for key in QUEUE_SHRINK_ORDER:
-        if overflow <= 0:
-            break
-        reducible = adjusted[key] - QUEUE_MIN_WIDTHS[key]
-        if reducible <= 0:
-            continue
-        width_reduction = min(reducible, overflow)
-        adjusted[key] -= width_reduction
-        overflow -= width_reduction
-    return adjusted
+def _natural_width(key: str, rows: Sequence[dict[str, str]]) -> int:
+    """Stop measuring a capped column once no later cell can make it wider."""
+    width = display_width(QUEUE_HEADERS[key])
+    cap = _QUEUE_SOFT_CAPS.get(key)
+    for row in rows:
+        cell_width = display_width(row[key])
+        if cap is not None and cell_width >= cap:
+            return cap
+        if cell_width > width:
+            width = cell_width
+    return width
 
 
 def _column_widths(prepared: Sequence[dict[str, str]], *, max_width: int | None) -> dict[str, int]:
-    widths = {
-        key: max(
-            display_width(QUEUE_HEADERS[key]),
-            max((display_width(row[key]) for row in prepared), default=0),
-        )
-        for key in QUEUE_COLUMNS
-    }
-    # Soft caps keep wide values from dominating before terminal-fit shrinking.
-    widths["detail"] = max(display_width(QUEUE_HEADERS["detail"]), min(36, widths["detail"]))
-    widths["name"] = max(display_width(QUEUE_HEADERS["name"]), min(32, widths["name"]))
+    widths = {key: _natural_width(key, prepared) for key in QUEUE_COLUMNS}
+    if max_width is None:
+        return widths
 
-    # ``status`` and ``elapsed`` are intrinsically narrow and fixed, so the
-    # flexible text columns absorb any terminal-width shortfall.
-    gap_width = display_width(QUEUE_COLUMN_GAP) * (len(QUEUE_COLUMNS) - 1)
-    fixed_width = widths["status"] + widths["elapsed"] + gap_width
-    widths.update(
-        _fit_flexible_widths(
-            {key: widths[key] for key in QUEUE_SHRINK_ORDER},
-            max_total=None if max_width is None else max(0, max_width - fixed_width),
-        )
-    )
+    # Status and elapsed stay fixed. Below the minimum widths the table may
+    # wrap, but every row still uses the same column boundaries.
+    overflow = sum(widths.values()) + _TABLE_GAPS + _FLEXIBLE_GAPS - max_width
+    for key in QUEUE_SHRINK_ORDER:
+        if overflow <= 0:
+            break
+        reduction = min(overflow, max(0, widths[key] - QUEUE_MIN_WIDTHS[key]))
+        widths[key] -= reduction
+        overflow -= reduction
     return widths
 
 
@@ -138,11 +121,10 @@ def queue_list_table(payload: dict[str, Any], *, max_width: int | None) -> Queue
         for item in activities
     ]
     widths = _column_widths(prepared, max_width=max_width)
-    gap_width = display_width(QUEUE_COLUMN_GAP) * (len(QUEUE_COLUMNS) - 1)
     return QueueListTable(
         active_simulations=active_simulations,
         header=_render_row(QUEUE_HEADERS, widths),
-        divider="─" * (sum(widths[key] for key in QUEUE_COLUMNS) + gap_width),
+        divider="─" * (sum(widths.values()) + _TABLE_GAPS),
         rows=tuple(_render_row(row, widths) for row in prepared),
         activities=activities,
         # Printed under the table, where no column shrinking can truncate them:
