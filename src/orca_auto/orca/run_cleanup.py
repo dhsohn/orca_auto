@@ -19,7 +19,11 @@ from orca_auto.core.queue.persistence import load_entries
 from orca_auto.core.queue.types import QueueEntry
 from orca_auto.core.utils.lock import file_lock_at
 from orca_auto.core.utils.process_tracking import run_lock_is_held
-from orca_auto.core.utils.stable_fs import StableFsError, require_directory_path_identity
+from orca_auto.core.utils.stable_fs import (
+    StableFsError,
+    directory_open_flags,
+    require_directory_path_identity,
+)
 
 from .queue.adapter import list_queue, worker_log_path
 from .queue.entries import (
@@ -256,25 +260,22 @@ def _remove_worker_log(allowed_root: Path, queue_id: str) -> bool:
     writer (``open_confined_log``), so a redirected directory never steers the
     unlink outside the runs root.
     """
+    directory_fd: int | None = None
     try:
         log_path = worker_log_path(allowed_root, queue_id)
-        directory_fd = os.open(
-            log_path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-        )
-    except FileNotFoundError:
-        return False
-    except (OSError, ValueError) as exc:
-        logger.warning("Failed to remove worker log for %s: %s", queue_id, exc)
-        return False
-    try:
+        directory_fd = os.open(log_path.parent, directory_open_flags())
         os.unlink(log_path.name, dir_fd=directory_fd)
     except FileNotFoundError:
         return False
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
+        # ValueError is expected only while validating the log path.
+        if directory_fd is not None and isinstance(exc, ValueError):
+            raise
         logger.warning("Failed to remove worker log for %s: %s", queue_id, exc)
         return False
     finally:
-        os.close(directory_fd)
+        if directory_fd is not None:
+            os.close(directory_fd)
     return True
 
 

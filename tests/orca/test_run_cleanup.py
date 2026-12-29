@@ -663,9 +663,52 @@ def test_clear_terminal_records_keeps_state_when_same_dir_has_active_entry(
     assert state_path(reaction_dir).exists()
 
 
-def test_clear_does_not_follow_a_symlinked_logs_directory(tmp_path, monkeypatch) -> None:
-    from orca_auto.orca import run_cleanup
+def test_missing_worker_log_or_directory_is_quiet(
+    queue_root: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert not run_cleanup._remove_worker_log(queue_root, "missing")
+    (queue_root / "logs").mkdir()
+    assert not run_cleanup._remove_worker_log(queue_root, "missing")
+    assert not caplog.records
 
+
+def test_invalid_worker_log_id_is_rejected_before_open(
+    queue_root: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with patch.object(os, "open") as open_directory:
+        assert not run_cleanup._remove_worker_log(queue_root, "../q1")
+        open_directory.assert_not_called()
+    assert len(caplog.messages) == 1
+    assert "Queue id is not safe" in caplog.messages[0]
+
+
+def test_unexpected_unlink_value_error_is_not_a_log_path_error(queue_root: Path) -> None:
+    (queue_root / "logs").mkdir()
+    with (
+        patch.object(os, "unlink", side_effect=ValueError("unlink failed")),
+        pytest.raises(ValueError, match="unlink failed"),
+    ):
+        run_cleanup._remove_worker_log(queue_root, "q1")
+
+
+def test_worker_log_permission_failure_closes_directory_and_warns_once(
+    queue_root: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    log = queue_adapter.worker_log_path(queue_root, "q1")
+    log.parent.mkdir()
+    log.write_text("worker output", encoding="utf-8")
+    with patch.object(os, "unlink", side_effect=PermissionError("denied")) as unlink:
+        assert not run_cleanup._remove_worker_log(queue_root, "q1")
+
+    directory_fd = unlink.call_args.kwargs["dir_fd"]
+    unlink.assert_called_once_with("q1.log", dir_fd=directory_fd)
+    with pytest.raises(OSError):
+        os.fstat(directory_fd)
+    assert caplog.messages == ["Failed to remove worker log for q1: denied"]
+    assert log.read_text(encoding="utf-8") == "worker output"
+
+
+def test_clear_does_not_follow_a_symlinked_logs_directory(tmp_path: Path) -> None:
     runs_root = tmp_path / "runs"
     runs_root.mkdir()
     outside = tmp_path / "outside"
