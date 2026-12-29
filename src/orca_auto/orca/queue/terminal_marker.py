@@ -320,14 +320,23 @@ def terminal_replay_metadata_update_fn(
     return update
 
 
-def terminal_replay_marker_from_entry(entry: Any) -> dict[str, Any] | None:
+@dataclass(frozen=True)
+class DecodedTerminalMarker:
+    """Validated marker payload and the state observed when it was written."""
+
+    payload: dict[str, Any]
+    observed_state: StateGenerationFingerprint
+
+
+def decode_terminal_marker(entry: QueueEntry) -> DecodedTerminalMarker | None:
     marker = queue_entry_metadata(entry).get(TERMINAL_REPLAY_METADATA_KEY)
     if not isinstance(marker, dict):
         return None
     version = marker.get("version")
     if type(version) is not int or version != TERMINAL_REPLAY_MARKER_VERSION:
         return None
-    if state_fingerprint_from_payload(marker.get("observed_state")) is None:
+    observed_state = state_fingerprint_from_payload(marker.get("observed_state"))
+    if observed_state is None:
         return None
     marker_status = str(marker.get("status") or "").strip().lower()
     if marker_status not in TERMINAL_STATUSES:
@@ -336,7 +345,12 @@ def terminal_replay_marker_from_entry(entry: Any) -> dict[str, Any] | None:
     entry_task_id = entry.task_id
     if not marker_task_id or not entry_task_id or marker_task_id != entry_task_id:
         return None
-    return marker
+    return DecodedTerminalMarker(marker, observed_state)
+
+
+def terminal_replay_marker_from_entry(entry: Any) -> dict[str, Any] | None:
+    decoded = decode_terminal_marker(entry)
+    return decoded.payload if decoded is not None else None
 
 
 def terminal_replay_marker_kind(entry: Any) -> TerminalReplayMarkerKind:
@@ -355,7 +369,7 @@ def terminal_replay_marker_kind(entry: Any) -> TerminalReplayMarkerKind:
         return TerminalReplayMarkerKind.INVALID_OR_UNSUPPORTED
     if not marker_present:
         return TerminalReplayMarkerKind.ABSENT
-    if terminal_replay_marker_from_entry(entry) is not None:
+    if decode_terminal_marker(entry) is not None:
         return TerminalReplayMarkerKind.VALID
     return TerminalReplayMarkerKind.INVALID_OR_UNSUPPORTED
 
