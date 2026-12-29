@@ -11,7 +11,6 @@ from typing import Any
 
 from ..evidence import final_out_path, parsed_final_output, parsed_output_facts
 from ..frequencies import FrequencyAnalysis, ModeSummary, is_ts_refinement_banner
-from ..output_status import final_engine_text, is_execution_output_line, iter_output_lines
 from ..parser import KCAL_PER_HARTREE
 from ..parser.extractors import parse_optimization_cycles
 from .attempts import (
@@ -31,6 +30,7 @@ from .path import (
     NebPathPoint,
     PathPoint,
     attempt_detail_text,
+    execution_text_and_marker,
     iter_phase_table_rows,
     parse_path_summary,
     path_marker_index,
@@ -120,10 +120,8 @@ class NebReportData:
 
 def parse_neb_output_text(text: str) -> NebParsedOutput:
     """NEB facts of decoded output text; ``parse_neb_output`` memoizes this per file."""
-    text = "".join(
-        line
-        for line in iter_output_lines(final_engine_text(text))
-        if is_execution_output_line(line)
+    text, ts_converged = execution_text_and_marker(
+        text, lambda line: is_ts_refinement_banner(line.upper())
     )
     return NebParsedOutput(
         settings=_parse_neb_settings(text),
@@ -133,7 +131,7 @@ def parse_neb_output_text(text: str) -> NebParsedOutput:
             item.strip() for item in _POSSIBLE_INTERMEDIATE_RE.findall(text) if item.strip()
         ),
         neb_converged=bool(_NEB_CONVERGED_RE.search(text)),
-        ts_converged=any(is_ts_refinement_banner(line.upper()) for line in iter_output_lines(text)),
+        ts_converged=ts_converged,
         ts_steps=_parse_ts_refinement_steps(text),
     )
 

@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import TypeVar
 
+from ..output_status import final_engine_text, is_execution_output_line, iter_output_lines
 from .render import ChartSeries, line_chart_svg
 
 _NUMBER = r"[-+]?\d+(?:\.\d+)?(?:[Ee][-+]?\d+)?"
@@ -54,6 +55,16 @@ class NebPathPoint(PathPoint):
 
 
 P = TypeVar("P", bound=PathPoint)
+
+
+def execution_text_and_marker(text: str, marker: Callable[[str], bool]) -> tuple[str, bool]:
+    """Check the driver marker on the same final-run lines used for the tables."""
+    lines = [
+        line
+        for line in iter_output_lines(final_engine_text(text))
+        if is_execution_output_line(line)
+    ]
+    return "".join(lines), any(marker(line) for line in lines)
 
 
 def path_summary_row_re(label_pattern: str, *, trailing_columns: bool = False) -> re.Pattern[str]:
@@ -266,6 +277,7 @@ __all__ = [
     "NebPathPoint",
     "PathPoint",
     "attempt_detail_text",
+    "execution_text_and_marker",
     "iter_phase_table_rows",
     "parse_path_summary",
     "path_endpoints",

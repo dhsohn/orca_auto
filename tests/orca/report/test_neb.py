@@ -20,6 +20,7 @@ from orca_auto.orca.report.publication import write_job_html_report
 from tests.engine_artifact_helpers import report_generation_target
 from tests.orca_output_helpers import (
     FREQ_TS_BLOCK,
+    NEB_BLOCK,
     write_neb_inp,
     write_neb_irc_out,
     write_neb_out,
@@ -434,3 +435,15 @@ def test_neb_refinement_energy_requires_steps_in_the_final_output(
     assert data.ts_steps
     assert data.ts_converged
     assert data.final_energy == expected
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r", "\r\n"])
+def test_neb_ignores_previous_runs_comments_and_echoes(newline: str) -> None:
+    lines = [NEB_BLOCK, "  * O R C A *"]
+    for prefix in ("  # ", "  |  2> "):
+        lines.extend(prefix + line for line in NEB_BLOCK.splitlines())
+    text = "\n".join(lines).replace("\n", newline)
+    assert neb.parse_neb_output_text(text) == neb.parse_neb_output_text("")
+    assert neb.parse_neb_output_text(text + newline + NEB_BLOCK) == neb.parse_neb_output_text(
+        NEB_BLOCK
+    )
