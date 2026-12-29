@@ -164,9 +164,16 @@ def test_status_binds_runtime_build_to_active_process(bundle: Path, correct_iden
         assert "mismatched" in payload["undetermined"][0]["detail"]
 
 
-@pytest.mark.parametrize("changed", ["ORCA_AUTO_CONFIG=/b.yaml", "PYTHONPATH=/elsewhere"])
-def test_status_is_undetermined_when_unit_environment_changes_during_inspection(
-    bundle: Path, changed: str
+@pytest.mark.parametrize(
+    ("environment", "move_directory"),
+    [
+        ("ORCA_AUTO_CONFIG=/b.yaml", False),
+        ("PYTHONPATH=/elsewhere", False),
+        ("ORCA_AUTO_CONFIG=/a.yaml", True),
+    ],
+)
+def test_status_is_undetermined_when_unit_binding_changes_during_inspection(
+    bundle: Path, environment: str, move_directory: bool
 ) -> None:
     build_id = verify_runtime_bundle(bundle)["build_id"]
     status = cli_systemd_units.ServiceUnitStatus(
@@ -175,20 +182,25 @@ def test_status_is_undetermined_when_unit_environment_changes_during_inspection(
         active="active",
         enabled="enabled",
     )
+    initial = "ORCA_AUTO_CONFIG=/a.yaml"
     environments = iter(
-        [f"{PROCESS_RUNTIME_BUILD_ENV}={build_id} ORCA_AUTO_CONFIG=/a.yaml"]
-        + [f"{PROCESS_RUNTIME_BUILD_ENV}={build_id} {changed}"] * 2
+        f"{PROCESS_RUNTIME_BUILD_ENV}={build_id} {extra}" for extra in (initial, environment)
     )
+    directories = iter((str(bundle), str(bundle.parent if move_directory else bundle)))
 
     def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         prop = next(arg.split("=", 1)[1] for arg in argv if arg.startswith("--property="))
         values = {
             "MainPID": "41",
-            "WorkingDirectory": str(bundle),
             "EnvironmentFiles": "",
             "UnsetEnvironment": "",
         }
-        value = next(environments) if prop == "Environment" else values[prop]
+        if prop == "Environment":
+            value = next(environments)
+        elif prop == "WorkingDirectory":
+            value = next(directories)
+        else:
+            value = values[prop]
         return subprocess.CompletedProcess(argv, 0, stdout=value + "\n", stderr="")
 
     def read(path: str) -> bytes:
@@ -204,7 +216,7 @@ def test_status_is_undetermined_when_unit_environment_changes_during_inspection(
         [status], run=run, read_process_file=read
     )
 
-    # The pin itself did not change, but a unit whose Environment moved while
+    # The pin itself did not change, but a unit whose settings changed while
     # it was read is not trusted as fresh.
     assert payload is not None
     assert len(failures) == 1
