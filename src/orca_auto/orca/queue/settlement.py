@@ -138,7 +138,7 @@ def mark_terminal_row(
 
 def _claimed_generation(entry: QueueEntry) -> str:
     """Reconstruct the original row digest while its replacement is only reserved."""
-    metadata = queue_entry_metadata(entry)
+    metadata = entry.metadata
     snapshot = metadata.get("execution_snapshot")
     if not isinstance(snapshot, dict) or not metadata.get(RECOVERY_REBIND_CLAIM_METADATA_KEY):
         return ""
@@ -148,15 +148,16 @@ def _claimed_generation(entry: QueueEntry) -> str:
         return ""
     if claim is None:
         return ""
+    previous = queue_entry_metadata(entry)
     # The first reservation adds both keys. Subsequent reservations replace
     # a counter and the null claim left by successful publication.
     if count == 1:
-        del metadata[RECOVERY_REBIND_COUNT_METADATA_KEY]
-        del metadata[RECOVERY_REBIND_CLAIM_METADATA_KEY]
+        del previous[RECOVERY_REBIND_COUNT_METADATA_KEY]
+        del previous[RECOVERY_REBIND_CLAIM_METADATA_KEY]
     else:
-        metadata[RECOVERY_REBIND_COUNT_METADATA_KEY] = count - 1
-        metadata[RECOVERY_REBIND_CLAIM_METADATA_KEY] = None
-    return queue_entry_generation_token(replace(entry, metadata=metadata))
+        previous[RECOVERY_REBIND_COUNT_METADATA_KEY] = count - 1
+        previous[RECOVERY_REBIND_CLAIM_METADATA_KEY] = None
+    return queue_entry_generation_token(replace(entry, metadata=previous))
 
 
 def new_work_item(
@@ -184,7 +185,7 @@ def _build_work_item(
     reaction_dir: str,
     reaction_key: str,
 ) -> TerminalReplayWorkItem:
-    metadata = queue_entry_metadata(entry)
+    metadata = entry.metadata
     snapshot = metadata.get("execution_snapshot")
     try:
         execution_provenance = (

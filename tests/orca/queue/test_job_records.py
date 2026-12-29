@@ -84,6 +84,9 @@ def test_record_resource_fallback_uses_captured_facts_then_config(tmp_path, meta
     )
     _, _, _, requested, actual = tracking_metadata_from_queue_entry(cfg, entry)
     assert requested == actual == expected
+    actual["max_cores"] += 1
+    assert requested == expected
+    assert tracking_metadata_from_queue_entry(cfg, entry)[3:] == (expected, expected)
 
 
 def test_missing_captured_labels_do_not_read_current_input(tmp_path):

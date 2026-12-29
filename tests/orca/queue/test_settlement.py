@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import sys
+from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from orca_auto.core.queue.types import QueueStatus
+from orca_auto.core.utils.persistence import timestamped_token
+from orca_auto.orca.execution_binding import ORCA_EXECUTION_SNAPSHOT_VERSION
 from orca_auto.orca.queue import settlement, terminal_marker
-from orca_auto.orca.queue.entries import TERMINAL_REPLAY_METADATA_KEY
+from orca_auto.orca.queue.entries import TERMINAL_REPLAY_METADATA_KEY, queue_entry_generation_token
 from orca_auto.orca.queue.models import TerminalReplayWorkItem
 from tests.conftest import make_app_cfg, make_queue_entry
 
@@ -26,6 +30,43 @@ def _item(queue_id: str = "q-1") -> TerminalReplayWorkItem:
         selected_inp="h2.inp",
         error="",
     )
+
+
+@pytest.mark.parametrize("ordinal", [1, 2, 3])
+def test_reconstructing_claimed_generation_leaves_queue_metadata_intact(
+    tmp_path: Path, ordinal: int
+) -> None:
+    generation = "20260714-224054-959479f2"
+    previous = make_queue_entry(
+        reaction_dir=tmp_path,
+        metadata={
+            "execution_snapshot": {
+                "version": ORCA_EXECUTION_SNAPSHOT_VERSION,
+                "generation_name": generation,
+            },
+            **(
+                {"recovery_rebind_count": ordinal - 1, "recovery_rebind_claim": None}
+                if ordinal > 1
+                else {}
+            ),
+        },
+    )
+    claimed = replace(
+        previous,
+        metadata={
+            **previous.metadata,
+            "recovery_rebind_count": ordinal,
+            "recovery_rebind_claim": {
+                "ordinal": ordinal,
+                "source_generation_name": generation,
+                "target_generation_name": "20260715-011010-12345678",
+                "intent_token": timestamped_token("snapshot_intent"),
+            },
+        },
+    )
+    before = deepcopy(claimed.metadata)
+    assert settlement._claimed_generation(claimed) == queue_entry_generation_token(previous)
+    assert claimed.metadata == before
 
 
 def test_work_item_uses_the_recorded_state_and_marker_fields_once(tmp_path: Path) -> None:

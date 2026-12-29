@@ -139,6 +139,7 @@ def entry_metadata(
 
 
 def queue_entry_metadata(entry: QueueEntry) -> dict[str, Any]:
+    """Return a shallow copy for callers that edit top-level keys."""
     return dict(entry.metadata)
 
 

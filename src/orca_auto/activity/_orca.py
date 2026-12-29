@@ -75,7 +75,6 @@ def queue_record(
     *,
     allowed_root: Path,
 ) -> ActivityRecord:
-    entry_metadata = queue_entries.queue_entry_metadata(entry)
     queue_id = entry.queue_id
     task_id = entry.task_id
     run_id = normalize_text(queue_entries.queue_entry_run_id(entry))
@@ -90,7 +89,7 @@ def queue_record(
     label = snapshot_name or Path(reaction_dir).name or queue_id or task_id
     # Rows admitted before the detail kind existed carry none; they are listed
     # as stored, without reopening their inputs.
-    detail_kind = normalize_text(entry_metadata.get(QUEUE_DETAIL_KIND_KEY))
+    detail_kind = normalize_text(entry.metadata.get(QUEUE_DETAIL_KIND_KEY))
     timestamps = timestamp_metadata(
         enqueued_at=entry.enqueued_at, started_at=entry.started_at, finished_at=entry.finished_at
     )
@@ -112,7 +111,7 @@ def queue_record(
         submitted_at=submitted_at,
         updated_at=updated_at,
         cancel_target=queue_id or run_id or reaction_dir,
-        worker_log=normalize_text(entry_metadata.get("worker_log")),
+        worker_log=normalize_text(entry.metadata.get("worker_log")),
         aliases=tuple(
             dict.fromkeys(
                 (
@@ -127,9 +126,9 @@ def queue_record(
             "task_id": task_id,
             "task_kind": normalize_text(getattr(entry, "task_kind", "")),
             "run_id": run_id,
-            "job_type": normalize_text(entry_metadata.get("job_type")),
+            "job_type": normalize_text(entry.metadata.get("job_type")),
             **({QUEUE_DETAIL_KIND_KEY: detail_kind} if detail_kind in QUEUE_DETAIL_KINDS else {}),
-            "selected_inp": normalize_text(entry_metadata.get("selected_inp")),
+            "selected_inp": normalize_text(entry.metadata.get("selected_inp")),
             "reaction_dir": reaction_dir,
             "allowed_root": str(allowed_root),
             "priority": entry.priority,
