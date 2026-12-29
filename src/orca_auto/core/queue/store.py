@@ -167,6 +167,24 @@ def list_queue(root: str | Path, *, lock_timeout_seconds: float = 10.0) -> list[
         return load_entries(resolved_root)
 
 
+def _restore_under_lock(
+    root: Path, original: list[QueueEntry], provisional: list[QueueEntry]
+) -> tuple[QueueCompensationOutcome, BaseException | None, BaseException | None]:
+    """Return the restoration outcome and any write and verification failures."""
+    try:
+        save_entries(root, original)
+    except BaseException as write_error:  # noqa: BLE001
+        # A reload can prove the provisional rows are still visible. Even if
+        # the original rows are visible, a failed save cannot prove durability.
+        try:
+            still_provisional = load_entries(root) == provisional
+        except BaseException as read_error:  # noqa: BLE001
+            return "unknown", write_error, read_error
+        outcome: QueueCompensationOutcome = "not_restored" if still_provisional else "unknown"
+        return outcome, write_error, None
+    return "restored", None, None
+
+
 def mutate_entries(
     root: str | Path,
     mutator: Callable[[list[Any]], tuple[_MutationResultT, bool]],
@@ -192,45 +210,27 @@ def mutate_entries(
         # Calls without ``after_commit_fn`` never restore and skip the copy.
         original_entries = copy.deepcopy(entries) if after_commit_fn is not None else []
         result, changed = mutator(entries)
-        if changed:
-            save_entries(resolved_root, entries)
-            if after_save_fn is not None:
-                after_save_fn()
-            if after_commit_fn is not None:
-                try:
-                    after_commit_fn()
-                except BaseException as after_commit_error:
-                    # The queue lock is still held, so no worker can claim
-                    # the provisional row before its failed publication
-                    # contract is compensated.
-                    compensation_error: BaseException | None = None
-                    verification_error: BaseException | None = None
-                    compensation_outcome: QueueCompensationOutcome = "restored"
-                    try:
-                        save_entries(resolved_root, original_entries)
-                    except BaseException as rollback_error:  # noqa: BLE001
-                        compensation_error = rollback_error
-                        try:
-                            visible_entries = list(load_entries(resolved_root))
-                            if visible_entries == entries:
-                                compensation_outcome = "not_restored"
-                            else:
-                                # A compensation write that reported an
-                                # error is not durably proven even when a
-                                # reload currently resembles the original
-                                # rows. Only a clean save return establishes
-                                # the restored outcome.
-                                compensation_outcome = "unknown"
-                        except BaseException as reload_error:  # noqa: BLE001
-                            compensation_outcome = "unknown"
-                            verification_error = reload_error
-                    raise QueueAfterCommitError(
-                        after_commit_error=after_commit_error,
-                        compensation_outcome=compensation_outcome,
-                        provisional_result=result,
-                        compensation_error=compensation_error,
-                        verification_error=verification_error,
-                    ) from after_commit_error
+        if not changed:
+            return result
+
+        save_entries(resolved_root, entries)
+        if after_save_fn is not None:
+            after_save_fn()
+        if after_commit_fn is not None:
+            try:
+                after_commit_fn()
+            except BaseException as rejection:
+                # No worker can claim the provisional row before compensation.
+                outcome, write_error, read_error = _restore_under_lock(
+                    resolved_root, original_entries, entries
+                )
+                raise QueueAfterCommitError(
+                    after_commit_error=rejection,
+                    compensation_outcome=outcome,
+                    provisional_result=result,
+                    compensation_error=write_error,
+                    verification_error=read_error,
+                ) from rejection
         return result
 
 

@@ -120,6 +120,46 @@ def test_list_queue_rejects_blank_or_duplicate_queue_ids(
         store.list_queue(tmp_path)
 
 
+@pytest.mark.parametrize("reject_at", ["after_save", "after_commit"])
+def test_queue_stays_locked_through_save_hooks_and_compensation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reject_at: str
+) -> None:
+    row = persistence.entry_from_dict(_entry("q-new"))
+    stages: list[str] = []
+
+    def check_lock(stage: str) -> None:
+        with pytest.raises(store.QueueLockTimeoutError):
+            store.list_queue(tmp_path, lock_timeout_seconds=0)
+        stages.append(stage)
+        if stage == reject_at:
+            raise ValueError(stage)
+
+    def save(root: Path, entries: Sequence[QueueEntry]) -> None:
+        check_lock("save" if entries else "restore")
+        persistence.save_entries(root, entries)
+
+    def append(entries: list[QueueEntry]) -> tuple[None, bool]:
+        entries.append(row)
+        return None, True
+
+    monkeypatch.setattr(store, "save_entries", save)
+    expected = ValueError if reject_at == "after_save" else store.QueueAfterCommitError
+    with pytest.raises(expected, match=reject_at):
+        store.mutate_entries(
+            tmp_path,
+            append,
+            after_save_fn=lambda: check_lock("after_save"),
+            after_commit_fn=lambda: check_lock("after_commit"),
+        )
+
+    if reject_at == "after_save":
+        assert stages == ["save", "after_save"]
+        assert store.list_queue(tmp_path, lock_timeout_seconds=0) == [row]
+    else:
+        assert stages == ["save", "after_save", "after_commit", "restore"]
+        assert store.list_queue(tmp_path, lock_timeout_seconds=0) == []
+
+
 def test_mutate_entries_compensates_row_when_post_commit_contract_rejects(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
