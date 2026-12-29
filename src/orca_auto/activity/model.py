@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from heapq import nlargest
 from pathlib import Path
 from typing import Any
 
@@ -115,19 +116,25 @@ def listing_from_records(
     limit: int = 0,
 ) -> ActivityListing:
     """Filter, order and page an in-memory catalog exactly once."""
-    catalog = list(records)
-    ordered = sorted(catalog, key=sort_key, reverse=True)
     wanted = {normalize_status(status) for status in statuses} - {""}
-    page = [record for record in ordered if not wanted or normalize_status(record.status) in wanted]
+    matches: list[ActivityRecord] = []
+    blockers: list[dict[str, Any]] = []
+    active_count = 0
+    for record in records:
+        # Both summaries cover the entire catalog in its original queue order.
+        if (blocker := blocker_payload(record)) is not None:
+            blockers.append(blocker)
+        if is_active_simulation(record):
+            active_count += 1
+        if not wanted or normalize_status(record.status) in wanted:
+            matches.append(record)
+
     if limit > 0:
-        page = page[:limit]
-    return ActivityListing(
-        records=tuple(page),
-        blockers=tuple(
-            payload for record in catalog if (payload := blocker_payload(record)) is not None
-        ),
-        active_count=sum(1 for record in ordered if is_active_simulation(record)),
-    )
+        page = nlargest(limit, matches, key=sort_key)
+    else:
+        matches.sort(key=sort_key, reverse=True)
+        page = matches
+    return ActivityListing(records=tuple(page), blockers=tuple(blockers), active_count=active_count)
 
 
 def unique_texts(values: list[str]) -> tuple[str, ...]:

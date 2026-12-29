@@ -917,6 +917,18 @@ def test_list_orders_mixed_timezones_and_pages_several_statuses(
     assert payload["count"] == 3
 
 
+@pytest.mark.parametrize("limit", [1, 2, 3, 4, 0, -1])
+def test_listing_limits_preserve_the_order_of_equal_sort_keys(limit: int) -> None:
+    rows = [
+        activity.ActivityRecord("q", "job", "orca", "failed", label, "orca", "", "", "q")
+        for label in ("first", "second", "third")
+    ]
+
+    listing = _activity_model.listing_from_records(iter(rows), limit=limit, statuses=[" FAILED "])
+
+    assert listing.records == tuple(rows[:limit] if limit > 0 else rows)
+
+
 def test_filtered_page_keeps_catalog_wide_blockers_and_active_count(
     allowed: Path, orca_config: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
