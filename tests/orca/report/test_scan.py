@@ -9,7 +9,7 @@ import pytest
 from orca_auto.orca.evidence import parsed_frequency_analysis
 from orca_auto.orca.report.composer import collect_html_report_parts
 from orca_auto.orca.report.publication import write_job_html_report, write_report_files
-from orca_auto.orca.report.scan import scan_report_component
+from orca_auto.orca.report.scan import _profile_chart_svg, scan_report_component
 from tests.engine_artifact_helpers import bind_report_generation, report_generation_target
 from tests.orca_output_helpers import (
     COORDS_BLOCK,
@@ -394,3 +394,21 @@ def test_scan_attempt_details_stay_aligned_across_a_missing_output(tmp_path: Pat
         (7, "attempt", "3", ("stop",)),
     ]
     assert [segment.attempt_index for segment in parts.scan.segments] == [4, 7]
+
+
+def test_scan_chart_shares_energy_reference_across_single_point_attempts(tmp_path: Path) -> None:
+    write_scan_inp(tmp_path / "rxn.inp")
+    out = tmp_path / "rxn.out"
+    write_scan_out(out)
+    parts = collect_html_report_parts(tmp_path, _state(tmp_path, out))
+    assert parts and parts.scan
+    data = parts.scan
+    segment = data.segments[0]
+    first = replace(segment, points=segment.points[:1])
+    retry = replace(segment, attempt_index=2, role="attempt", points=segment.points[-1:])
+
+    assert _profile_chart_svg(replace(data, segments=(first,))) == ""
+    svg = _profile_chart_svg(replace(data, segments=(first, retry)))
+    assert '<circle cx="81.2" cy="35.4"' in svg
+    assert '<circle cx="722.8" cy="278.0"' in svg
+    assert "<polyline" not in svg

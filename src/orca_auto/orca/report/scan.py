@@ -110,10 +110,9 @@ def collect_scan_report_data(
 
 
 def _profile_chart_svg(data: ScanReportData) -> str:
-    all_energy = [point.energy for segment in data.segments for point in segment.points]
-    if len(all_energy) < 2:
+    if sum(len(segment.points) for segment in data.segments) < 2:
         return ""
-    e_min = min(all_energy)
+    e_min = min(point.energy for segment in data.segments for point in segment.points)
 
     series: list[ChartSeries] = []
     seen_roles: set[str] = set()
