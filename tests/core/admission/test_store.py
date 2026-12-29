@@ -601,6 +601,29 @@ def test_metadata_preserves_the_owner_until_activation_by_another_process(
     )
 
 
+def test_missing_token_only_prunes_owned_dead_slots_on_metadata_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_deterministic_liveness(monkeypatch)
+    assert store.reserve_slot(tmp_path, 1, source="worker") == "slot_fixed"
+    [live] = store.list_all_slots(tmp_path)
+    stale = replace(live, token="stale", owner_pid=2222)
+    foreign = replace(stale, token="foreign", source="other")
+    admission_persistence.save_slots(tmp_path, [foreign, stale, live])
+
+    def owned(slot: store.AdmissionSlot) -> bool:
+        return slot.source == "worker"
+
+    path = tmp_path / store.ADMISSION_FILE_NAME
+    before = path.stat()
+    assert store.activate_reserved_slot(tmp_path, "stale", owned=owned) is None
+    assert path.stat().st_ino == before.st_ino
+    assert store.list_all_slots(tmp_path) == [foreign, stale, live]
+
+    assert store.update_slot_metadata(tmp_path, "stale", owned=owned) is None
+    assert store.list_all_slots(tmp_path) == [live, foreign]
+
+
 def test_missing_slot_mutations_and_blank_activation_work_dir(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
