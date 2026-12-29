@@ -40,6 +40,25 @@ def test_entry_to_dict_serializes_status_value() -> None:
     assert serialized["queue_id"] == "q-1"
 
 
+def test_queue_schema_reports_all_missing_and_unknown_fields_without_rewriting(
+    tmp_path: Path,
+) -> None:
+    row = _entry("q-1")
+    del row["priority"], row["engine"]
+    row.update({"extra": 1, "another": 2})
+    original = json.dumps([row]).encode()
+    _queue_file(tmp_path).write_bytes(original)
+
+    with pytest.raises(store.QueueStoreCorruptError) as error:
+        store.list_queue(tmp_path)
+
+    assert str(error.value) == (
+        "Queue entry fields do not match the canonical schema: "
+        "missing=['engine', 'priority'] unknown=['another', 'extra']"
+    )
+    assert _queue_file(tmp_path).read_bytes() == original
+
+
 def test_list_queue_handles_missing_and_rejects_corrupt_json(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
