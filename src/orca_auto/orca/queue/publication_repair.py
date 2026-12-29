@@ -487,7 +487,7 @@ class PublicationRepairPass:
 
 
 def repair_queue_publications(cfg: AppConfig) -> PublicationRepairPass | None:
-    """Check every row once; ``None`` when the queue cannot be inspected.
+    """Check every pending row once; ``None`` when the queue cannot be inspected.
 
     A publication failure belongs to its row. Include refusals even for a
     COMPLETE lease: path validation or persisting its safety fence can fail,
@@ -496,7 +496,7 @@ def repair_queue_publications(cfg: AppConfig) -> PublicationRepairPass | None:
     """
     root = roots.queue_root(cfg)
     try:
-        entries = list_queue(root)
+        entries = list_queue(root, status_filter=QueueStatus.PENDING.value)
     except Exception:
         logger.exception("Failed to inspect ORCA publication repairs: %s", root)
         return None
