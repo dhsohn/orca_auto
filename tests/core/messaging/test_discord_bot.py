@@ -281,16 +281,22 @@ def test_build_channel_uses_bot_only_when_token_and_channel_are_set() -> None:
 # --------------------------------------------------------------------------- #
 # HTTP retry/backoff behavior (discord_bot retry helpers, via the bot sender)
 # --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("header", [None, "invalid"])
 def test_discord_bot_channel_uses_retry_after_json_body(
     monkeypatch: pytest.MonkeyPatch,
+    header: str | None,
 ) -> None:
+    headers = EmailMessage()
+    if header is not None:
+        headers["Retry-After"] = header
+    body = BytesIO(b'{"retry_after": 0.125}')
     sequence: list[_FakeResponse | HTTPError] = [
         HTTPError(
             "https://discord.com/api/v10/channels/123/messages",
             429,
             "rate",
-            EmailMessage(),
-            BytesIO(b'{"retry_after": 0.125}'),
+            headers,
+            body,
         ),
         _FakeResponse(),
     ]
@@ -308,6 +314,7 @@ def test_discord_bot_channel_uses_retry_after_json_body(
 
     assert channel.send(Message(title="T")).sent
     assert delays == [0.125]
+    assert body.closed
 
 
 def test_discord_bot_channel_allows_documented_global_retry_window(

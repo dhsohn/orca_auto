@@ -98,12 +98,9 @@ def _payload_run_id(payload: dict[str, Any]) -> str:
     return str(payload.get("run_id") or engine.get("run_id") or "").strip()
 
 
-def _entry_generation_key(entry: QueueEntry) -> tuple[str, str] | None:
+def _resolved_reaction_dir(entry: QueueEntry) -> str:
     reaction_dir = queue_entry_reaction_dir(entry)
-    task_id = entry.task_id
-    if not reaction_dir or not task_id:
-        return None
-    return (str(Path(reaction_dir).expanduser().resolve()), task_id)
+    return str(Path(reaction_dir).expanduser().resolve()) if reaction_dir else ""
 
 
 def _prior_terminal_generation_evidence(
@@ -112,11 +109,12 @@ def _prior_terminal_generation_evidence(
     run_ids_by_key: dict[tuple[str, str], set[str]] = {}
     unidentified_keys: set[tuple[str, str]] = set()
     for entry in entries:
-        if entry.status not in TERMINAL_QUEUE_STATUSES:
+        if entry.status not in TERMINAL_QUEUE_STATUSES or not is_orca_queue_entry(entry):
             continue
-        key = _entry_generation_key(entry)
-        if key is None:
+        reaction_dir = _resolved_reaction_dir(entry)
+        if not reaction_dir:
             continue
+        key = (reaction_dir, entry.task_id)
         run_id = str(entry.metadata.get("run_id") or "").strip()
         if run_id:
             run_ids_by_key.setdefault(key, set()).add(run_id)
@@ -124,7 +122,7 @@ def _prior_terminal_generation_evidence(
             unidentified_keys.add(key)
     return {
         key: _PriorTerminalGenerationEvidence(
-            run_ids=frozenset(run_ids_by_key.get(key, set())),
+            run_ids=frozenset(run_ids_by_key.get(key, ())),
             has_unidentified_run=key in unidentified_keys,
         )
         for key in run_ids_by_key.keys() | unidentified_keys
@@ -159,16 +157,13 @@ def reconcile_orphaned_running_entries(
 
     def reconcile(entries: list[QueueEntry]) -> tuple[int, bool]:
         changed = 0
-        owned_entries = [entry for entry in entries if is_orca_queue_entry(entry)]
-        prior_evidence_by_key = _prior_terminal_generation_evidence(owned_entries)
+        # Snapshot terminal history before updating any running row in place.
+        prior_evidence_by_key = _prior_terminal_generation_evidence(entries)
         for index, entry in enumerate(entries):
-            if not is_orca_queue_entry(entry):
-                continue
-            if entry.status != QueueStatus.RUNNING:
+            if entry.status != QueueStatus.RUNNING or not is_orca_queue_entry(entry):
                 continue
             queue_id = entry.queue_id
-            reaction_dir = queue_entry_reaction_dir(entry)
-            normalized_dir = str(Path(reaction_dir).expanduser().resolve()) if reaction_dir else ""
+            normalized_dir = _resolved_reaction_dir(entry)
             if not normalized_dir or not Path(normalized_dir).is_relative_to(
                 allowed_root.expanduser().resolve()
             ):
@@ -177,16 +172,13 @@ def reconcile_orphaned_running_entries(
                 continue
             # Admission slots persist ``work_dir`` stripped, so their keys can only
             # name a spaced directory in that form.
-            if queue_id in (protected_queue_ids or set()) or (
-                queue_id,
-                normalized_dir.strip(),
-            ) in (protected_queue_keys or set()):
+            if protected_queue_ids and queue_id in protected_queue_ids:
                 continue
-            metadata = entry.metadata if isinstance(entry.metadata, dict) else {}
-            entry_key = _entry_generation_key(entry)
+            if protected_queue_keys and (queue_id, normalized_dir.strip()) in protected_queue_keys:
+                continue
             prior_terminal_evidence = (
-                prior_evidence_by_key.get(entry_key)
-                if bool(metadata.get("force")) and entry_key is not None
+                prior_evidence_by_key.get((normalized_dir, entry.task_id))
+                if entry.metadata.get("force")
                 else None
             )
             updated = _reconcile_entry(
@@ -208,12 +200,9 @@ class DeadRunningRowUnjudgeableError(ValueError):
 
 def _has_running_row_for_dir(allowed_root: Path, normalized_dir: str) -> bool:
     for entry in _queue_store.list_queue(allowed_root):
-        if not is_orca_queue_entry(entry):
+        if entry.status != QueueStatus.RUNNING or not is_orca_queue_entry(entry):
             continue
-        if entry.status != QueueStatus.RUNNING:
-            continue
-        reaction_dir = queue_entry_reaction_dir(entry)
-        if reaction_dir and str(Path(reaction_dir).expanduser().resolve()) == normalized_dir:
+        if _resolved_reaction_dir(entry) == normalized_dir:
             return True
     return False
 
@@ -323,24 +312,11 @@ def _reconcile_entry(
             state = dict(committed)
             run_status = str(state["status"])
 
-    if state is not None and run_status == RunStatus.COMPLETED.value:
-        updated = _apply_state_terminal(
-            entry,
-            state,
-            status=QueueStatus.COMPLETED.value,
-            default_error=None,
-        )
-        logger.info("Reconciled orphaned entry %s -> completed", queue_id)
-        return updated
-
-    if state is not None and run_status == RunStatus.FAILED.value:
-        updated = _apply_state_terminal(
-            entry,
-            state,
-            status=QueueStatus.FAILED.value,
-            default_error="orphaned_worker_crash",
-        )
-        logger.info("Reconciled orphaned entry %s -> failed", queue_id)
+    # A verified result wins even if a cancellation request arrived before
+    # the worker could publish it. Cancellation itself still needs the flag.
+    if state is not None and run_status in (RunStatus.COMPLETED.value, RunStatus.FAILED.value):
+        updated = _apply_state_terminal(entry, state, status=run_status)
+        logger.info("Reconciled orphaned entry %s -> %s", queue_id, run_status)
         return updated
 
     if entry.cancel_requested:
@@ -371,13 +347,12 @@ def _apply_state_terminal(
     state: dict[str, Any],
     *,
     status: str,
-    default_error: str | None,
 ) -> QueueEntry:
     final_result = state.get("final_result")
     final_dict = final_result if isinstance(final_result, dict) else {}
     error = None
-    if default_error is not None:
-        error = str(final_dict.get("reason", "")).strip() or default_error
+    if status == RunStatus.FAILED.value:
+        error = str(final_dict.get("reason", "")).strip() or "orphaned_worker_crash"
     return apply_terminal_reconciliation(
         entry,
         status=status,

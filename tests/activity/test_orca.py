@@ -672,6 +672,11 @@ def test_target_rows_select_active_then_newest_terminal(tmp_path: Path) -> None:
         assert directory == ""
         return sorted(record.activity_id for _entry, record in rows)
 
+    (tmp_path / "a/water").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "a/water", target_is_directory=True)
+    linked = record("q-linked", "running", "2026-08-01T00:00:00+00:00", directory="link")
+    assert named([old, linked, newer]) == ["q-linked"]
+    assert named([linked, pending]) == ["q-linked", "q-pending"]
     assert named([old, pending, newer]) == ["q-pending"]
     assert named([newer, old]) == ["q-newer"]
     assert named([old]) == ["q-old"]
@@ -910,6 +915,19 @@ def test_list_orders_mixed_timezones_and_pages_several_statuses(
     # 04:00Z, 02:00Z, 01:00Z; the unparsable time sorts last and falls off the page.
     assert [row["activity_id"] for row in payload["activities"]] == ["q-1", "q-0", "q-4"]
     assert payload["count"] == 3
+
+
+@pytest.mark.parametrize("limit", [1, 2, 3, 4, 0, -1])
+@pytest.mark.parametrize("size", [3, 30])
+def test_listing_limits_preserve_the_order_of_equal_sort_keys(limit: int, size: int) -> None:
+    rows = [
+        activity.ActivityRecord("q", "job", "orca", "failed", label, "orca", "", "", "q")
+        for label in map(str, range(size))
+    ]
+
+    listing = _activity_model.listing_from_records(iter(rows), limit=limit, statuses=[" FAILED "])
+
+    assert listing.records == tuple(rows[:limit] if limit > 0 else rows)
 
 
 def test_filtered_page_keeps_catalog_wide_blockers_and_active_count(

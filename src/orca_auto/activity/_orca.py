@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from orca_auto.activity.model import (
     ActivityRecord,
+    directory_key,
     path_aliases,
     timestamp_metadata,
     unique_texts,
@@ -33,17 +35,10 @@ from orca_auto.orca.run_snapshot import RunSnapshot, collect_run_snapshots
 from orca_auto.orca.run_status import observed_queue_status
 
 
-def _resolved_dir(path_text: str) -> str:
-    try:
-        return str(Path(path_text).expanduser().resolve())
-    except (OSError, RuntimeError):
-        return path_text
-
-
 def _row_snapshot(entry: QueueEntry, snapshot_by_dir: dict[str, RunSnapshot]) -> RunSnapshot | None:
     """The row's own root state, when it belongs to this row's run or generation."""
     reaction_dir = queue_entries.queue_entry_reaction_dir(entry)
-    snapshot = snapshot_by_dir.get(_resolved_dir(reaction_dir)) if reaction_dir else None
+    snapshot = snapshot_by_dir.get(directory_key(reaction_dir)) if reaction_dir else None
     if snapshot is None:
         return None
     run_id = normalize_text(queue_entries.queue_entry_run_id(entry))
@@ -58,13 +53,28 @@ def _row_snapshot(entry: QueueEntry, snapshot_by_dir: dict[str, RunSnapshot]) ->
     return snapshot
 
 
+def _publication_blocker(entry: QueueEntry, status: str) -> dict[str, Any]:
+    """Terminal replay takes precedence over a pending submission's blocker."""
+    kind = terminal_replay_marker_kind(entry)
+    if kind == TerminalReplayMarkerKind.ABSENT:
+        blocked = entry.metadata.get(QUEUE_RECORD_SYNC_BLOCKED_KEY)
+        if status == STATUS_PENDING and not entry.cancel_requested and isinstance(blocked, dict):
+            return blocked
+        return {}
+
+    if kind == TerminalReplayMarkerKind.INVALID_OR_UNSUPPORTED:
+        reason, action = TERMINAL_PUBLICATION_INVALID_REASON, TERMINAL_PUBLICATION_INVALID_ACTION
+    else:
+        reason, action = TERMINAL_PUBLICATION_PENDING_REASON, TERMINAL_PUBLICATION_PENDING_ACTION
+    return {"reason": reason, "scope": TERMINAL_PUBLICATION_SCOPE, "next_action": action}
+
+
 def queue_record(
     entry: QueueEntry,
     snapshot: RunSnapshot | None,
     *,
     allowed_root: Path,
 ) -> ActivityRecord:
-    entry_metadata = queue_entries.queue_entry_metadata(entry)
     queue_id = entry.queue_id
     task_id = entry.task_id
     run_id = normalize_text(queue_entries.queue_entry_run_id(entry))
@@ -75,33 +85,20 @@ def queue_record(
     # A running row carries its run ID only in the state of its own generation.
     snapshot_run_id = normalize_text(snapshot.run_id) if snapshot is not None else ""
     status = observed_queue_status(entry, snapshot)
-    blocker = entry_metadata.get(QUEUE_RECORD_SYNC_BLOCKED_KEY)
-    if not isinstance(blocker, dict) or status != STATUS_PENDING or entry.cancel_requested:
-        blocker = {}
-    replay_kind = terminal_replay_marker_kind(entry)
-    if replay_kind != TerminalReplayMarkerKind.ABSENT:
-        invalid = replay_kind == TerminalReplayMarkerKind.INVALID_OR_UNSUPPORTED
-        blocker = {
-            "reason": TERMINAL_PUBLICATION_INVALID_REASON
-            if invalid
-            else TERMINAL_PUBLICATION_PENDING_REASON,
-            "scope": TERMINAL_PUBLICATION_SCOPE,
-            "next_action": TERMINAL_PUBLICATION_INVALID_ACTION
-            if invalid
-            else TERMINAL_PUBLICATION_PENDING_ACTION,
-        }
+    blocker = _publication_blocker(entry, status)
     label = snapshot_name or Path(reaction_dir).name or queue_id or task_id
     # Rows admitted before the detail kind existed carry none; they are listed
     # as stored, without reopening their inputs.
-    detail_kind = normalize_text(entry_metadata.get(QUEUE_DETAIL_KIND_KEY))
-    submitted_at = normalize_text(getattr(entry, "enqueued_at", ""))
-    started_at = normalize_text(getattr(entry, "started_at", ""))
-    finished_at = normalize_text(getattr(entry, "finished_at", ""))
+    detail_kind = normalize_text(entry.metadata.get(QUEUE_DETAIL_KIND_KEY))
+    timestamps = timestamp_metadata(
+        enqueued_at=entry.enqueued_at, started_at=entry.started_at, finished_at=entry.finished_at
+    )
+    submitted_at = timestamps.get("enqueued_at", "")
     updated_at = (
         normalize_text(snapshot_completed_at)
         or normalize_text(snapshot_updated_at)
-        or finished_at
-        or started_at
+        or timestamps.get("finished_at")
+        or timestamps.get("started_at")
         or submitted_at
     )
     return ActivityRecord(
@@ -114,7 +111,7 @@ def queue_record(
         submitted_at=submitted_at,
         updated_at=updated_at,
         cancel_target=queue_id or run_id or reaction_dir,
-        worker_log=normalize_text(entry_metadata.get("worker_log")),
+        worker_log=normalize_text(entry.metadata.get("worker_log")),
         aliases=tuple(
             dict.fromkeys(
                 (
@@ -129,9 +126,9 @@ def queue_record(
             "task_id": task_id,
             "task_kind": normalize_text(getattr(entry, "task_kind", "")),
             "run_id": run_id,
-            "job_type": normalize_text(entry_metadata.get("job_type")),
+            "job_type": normalize_text(entry.metadata.get("job_type")),
             **({QUEUE_DETAIL_KIND_KEY: detail_kind} if detail_kind in QUEUE_DETAIL_KINDS else {}),
-            "selected_inp": normalize_text(entry_metadata.get("selected_inp")),
+            "selected_inp": normalize_text(entry.metadata.get("selected_inp")),
             "reaction_dir": reaction_dir,
             "allowed_root": str(allowed_root),
             "priority": entry.priority,
@@ -144,9 +141,7 @@ def queue_record(
             "publication_blocked_scope": normalize_text(blocker.get("scope")),
             "publication_blocked_action": normalize_text(blocker.get("next_action")),
             "publication_owner": TERMINAL_PUBLICATION_OWNER if blocker else "",
-            **timestamp_metadata(
-                enqueued_at=submitted_at, started_at=started_at, finished_at=finished_at
-            ),
+            **timestamps,
         },
     )
 
@@ -164,7 +159,7 @@ def catalog(allowed_root: Path) -> list[tuple[QueueEntry, ActivityRecord]]:
         if (reaction_dir := queue_entries.queue_entry_reaction_dir(entry))
     ]
     snapshot_by_dir = {
-        _resolved_dir(str(snapshot.reaction_dir)): snapshot
+        directory_key(str(snapshot.reaction_dir)): snapshot
         for snapshot in collect_run_snapshots(allowed_root, known_dirs=known_dirs)
     }
     return [

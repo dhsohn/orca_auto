@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 import os
-import stat
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,7 +14,13 @@ from orca_auto.core.paths import (
     should_exclude_from_production_runs_scan,
 )
 from orca_auto.core.utils.json_artifacts import read_json_artifact
-from orca_auto.core.utils.stable_fs import StableFsError, file_version, open_pinned_directory
+from orca_auto.core.utils.stable_fs import (
+    StableFsError,
+    directory_identity,
+    file_version,
+    open_pinned_directory,
+    require_directory_path_identity,
+)
 
 from .job_locations import list_job_location_records, resolve_record_job_dir
 from .state_reading import CorruptRunStateError, state_from_normalized_payload
@@ -52,12 +57,9 @@ def _dir_key(path: Path) -> str:
 
 def _directory_identity(path: Path) -> tuple[int, int] | None:
     try:
-        path_stat = path.lstat()
-    except OSError:
+        return directory_identity(path.lstat(), subject=path)
+    except (StableFsError, OSError):
         return None
-    if not stat.S_ISDIR(path_stat.st_mode):
-        return None
-    return path_stat.st_dev, path_stat.st_ino
 
 
 def state_publication_identity(
@@ -100,7 +102,7 @@ def load_pinned_state(
     return read.value, opened_identity
 
 
-def _open_snapshot_directory(
+def open_snapshot_directory(
     path: Path,
     *,
     expected_identity: tuple[int, int],
@@ -123,16 +125,8 @@ def _snapshot_directory_is_still_production_visible(
     original_run_dir: Path | None,
 ) -> bool:
     try:
-        opened_stat = os.fstat(directory_fd)
-        path_stat = reaction_dir.lstat()
-    except OSError:
-        return False
-    opened_identity = (opened_stat.st_dev, opened_stat.st_ino)
-    if (
-        not stat.S_ISDIR(path_stat.st_mode)
-        or opened_identity != expected_identity
-        or (path_stat.st_dev, path_stat.st_ino) != opened_identity
-    ):
+        require_directory_path_identity(reaction_dir, directory_fd, expected_identity)
+    except (StableFsError, OSError):
         return False
     return _snapshot_paths_visible(reaction_dir, allowed_root, original_run_dir)
 
@@ -234,7 +228,7 @@ def collect_run_snapshots(
         allowed_root,
         known_dirs=known_dirs,
     ):
-        directory_fd = _open_snapshot_directory(
+        directory_fd = open_snapshot_directory(
             reaction_dir,
             expected_identity=reaction_dir_identity,
         )

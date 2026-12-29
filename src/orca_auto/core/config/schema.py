@@ -4,7 +4,7 @@ import math
 import re
 from collections.abc import Mapping, Set
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 from orca_auto.core.utils.coercion import positive_int, safe_float, safe_int
 
@@ -182,67 +182,6 @@ class DiscordConfig:
         return bool(self.bot_token.strip() and self.default_channel_id)
 
 
-def discord_config_from_mapping(raw: object) -> DiscordConfig:
-    discord_raw = raw if isinstance(raw, Mapping) else {}
-    reject_unknown_config_fields(
-        discord_raw,
-        allowed={
-            "bot_token",
-            "default_channel_id",
-            "max_attempts",
-            "retry_backoff_seconds",
-            "timeout_seconds",
-        },
-        section="messenger.discord",
-    )
-    return DiscordConfig(
-        bot_token=(
-            _optional_bot_token(
-                discord_raw.get("bot_token"),
-                field_name="messenger.discord.bot_token",
-            )
-            if "bot_token" in discord_raw
-            else ""
-        ),
-        default_channel_id=(
-            _optional_discord_snowflake(
-                discord_raw.get("default_channel_id"),
-                field_name="messenger.discord.default_channel_id",
-            )
-            if "default_channel_id" in discord_raw
-            else ""
-        ),
-        timeout_seconds=(
-            _bounded_delivery_float(
-                discord_raw.get("timeout_seconds"),
-                field_name="messenger.discord.timeout_seconds",
-                minimum=MIN_MESSENGER_TIMEOUT_SECONDS,
-                maximum=MAX_MESSENGER_TIMEOUT_SECONDS,
-            )
-            if "timeout_seconds" in discord_raw
-            else DiscordConfig.timeout_seconds
-        ),
-        max_attempts=(
-            _bounded_delivery_attempts(
-                discord_raw.get("max_attempts"),
-                field_name="messenger.discord.max_attempts",
-            )
-            if "max_attempts" in discord_raw
-            else DiscordConfig.max_attempts
-        ),
-        retry_backoff_seconds=(
-            _bounded_delivery_float(
-                discord_raw.get("retry_backoff_seconds"),
-                field_name="messenger.discord.retry_backoff_seconds",
-                minimum=0.0,
-                maximum=MAX_MESSENGER_RETRY_BACKOFF_SECONDS,
-            )
-            if "retry_backoff_seconds" in discord_raw
-            else DiscordConfig.retry_backoff_seconds
-        ),
-    )
-
-
 def _optional_slack_channel_id(value: object, *, field_name: str) -> str:
     if not isinstance(value, str):
         raise ValueError(f"{field_name} must be a Slack channel ID.")
@@ -286,49 +225,71 @@ class SlackConfig:
         return bool(self.bot_token and self.default_channel_id)
 
 
+class _DeliverySettings(TypedDict, total=False):
+    bot_token: str
+    default_channel_id: str
+    timeout_seconds: float
+    max_attempts: int
+
+
+_DELIVERY_FIELDS = frozenset({"bot_token", "default_channel_id", "timeout_seconds", "max_attempts"})
+
+
+def _delivery_settings(
+    raw: Mapping[str, Any], provider: Literal["discord", "slack"]
+) -> _DeliverySettings:
+    """Validate explicit fields in order, leaving defaults to each provider."""
+    section = f"messenger.{provider}"
+    allowed = _DELIVERY_FIELDS
+    if provider == "discord":
+        allowed = allowed | {"retry_backoff_seconds"}
+    reject_unknown_config_fields(raw, allowed=allowed, section=section)
+
+    settings: _DeliverySettings = {}
+    if "bot_token" in raw:
+        settings["bot_token"] = _optional_bot_token(
+            raw.get("bot_token"), field_name=f"{section}.bot_token"
+        )
+    if "default_channel_id" in raw:
+        validate_channel = (
+            _optional_discord_snowflake if provider == "discord" else _optional_slack_channel_id
+        )
+        settings["default_channel_id"] = validate_channel(
+            raw.get("default_channel_id"), field_name=f"{section}.default_channel_id"
+        )
+    if "timeout_seconds" in raw:
+        settings["timeout_seconds"] = _bounded_delivery_float(
+            raw.get("timeout_seconds"),
+            field_name=f"{section}.timeout_seconds",
+            minimum=MIN_MESSENGER_TIMEOUT_SECONDS,
+            maximum=MAX_MESSENGER_TIMEOUT_SECONDS,
+        )
+    if "max_attempts" in raw:
+        settings["max_attempts"] = _bounded_delivery_attempts(
+            raw.get("max_attempts"), field_name=f"{section}.max_attempts"
+        )
+    return settings
+
+
+def discord_config_from_mapping(raw: object) -> DiscordConfig:
+    discord_raw = raw if isinstance(raw, Mapping) else {}
+    settings = _delivery_settings(discord_raw, "discord")
+    if "retry_backoff_seconds" not in discord_raw:
+        return DiscordConfig(**settings)
+    return DiscordConfig(
+        **settings,
+        retry_backoff_seconds=_bounded_delivery_float(
+            discord_raw.get("retry_backoff_seconds"),
+            field_name="messenger.discord.retry_backoff_seconds",
+            minimum=0.0,
+            maximum=MAX_MESSENGER_RETRY_BACKOFF_SECONDS,
+        ),
+    )
+
+
 def slack_config_from_mapping(raw: object) -> SlackConfig:
     slack_raw = raw if isinstance(raw, Mapping) else {}
-    reject_unknown_config_fields(
-        slack_raw,
-        allowed={"bot_token", "default_channel_id", "max_attempts", "timeout_seconds"},
-        section="messenger.slack",
-    )
-    return SlackConfig(
-        bot_token=(
-            _optional_bot_token(
-                slack_raw.get("bot_token"),
-                field_name="messenger.slack.bot_token",
-            )
-            if "bot_token" in slack_raw
-            else ""
-        ),
-        default_channel_id=(
-            _optional_slack_channel_id(
-                slack_raw.get("default_channel_id"),
-                field_name="messenger.slack.default_channel_id",
-            )
-            if "default_channel_id" in slack_raw
-            else ""
-        ),
-        timeout_seconds=(
-            _bounded_delivery_float(
-                slack_raw.get("timeout_seconds"),
-                field_name="messenger.slack.timeout_seconds",
-                minimum=MIN_MESSENGER_TIMEOUT_SECONDS,
-                maximum=MAX_MESSENGER_TIMEOUT_SECONDS,
-            )
-            if "timeout_seconds" in slack_raw
-            else SlackConfig.timeout_seconds
-        ),
-        max_attempts=(
-            _bounded_delivery_attempts(
-                slack_raw.get("max_attempts"),
-                field_name="messenger.slack.max_attempts",
-            )
-            if "max_attempts" in slack_raw
-            else SlackConfig.max_attempts
-        ),
-    )
+    return SlackConfig(**_delivery_settings(slack_raw, "slack"))
 
 
 @dataclass(frozen=True)

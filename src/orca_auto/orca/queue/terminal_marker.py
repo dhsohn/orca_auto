@@ -25,7 +25,6 @@ from .entries import (
     TERMINAL_REPLAY_FENCE_ONLY_METADATA_KEY,
     TERMINAL_REPLAY_METADATA_KEY,
     TERMINAL_STATUSES,
-    queue_entry_metadata,
     queue_entry_reaction_dir,
 )
 
@@ -260,12 +259,12 @@ def terminal_replay_marker(
 
 
 def terminal_replay_marker_for_entry(
-    entry: Any,
+    entry: QueueEntry,
     *,
     status: str,
     error: str = "",
 ) -> dict[str, Any]:
-    metadata = queue_entry_metadata(entry)
+    metadata = entry.metadata
     selected_inp = str(
         metadata.get("selected_inp") or metadata.get("selected_input_path") or ""
     ).strip()
@@ -306,9 +305,9 @@ def terminal_replay_metadata_update_fn(
             # replay work for closed history.  Explicit metadata still follows
             # the caller's request through the static update path.
             return None
-        candidate_metadata = dict(current.metadata)
-        candidate_metadata.update(supplied_metadata)
-        candidate = replace(current, metadata=candidate_metadata)
+        candidate = current
+        if supplied_metadata:
+            candidate = replace(current, metadata={**current.metadata, **supplied_metadata})
         return {
             TERMINAL_REPLAY_METADATA_KEY: terminal_replay_marker_for_entry(
                 candidate,
@@ -320,14 +319,23 @@ def terminal_replay_metadata_update_fn(
     return update
 
 
-def terminal_replay_marker_from_entry(entry: Any) -> dict[str, Any] | None:
-    marker = queue_entry_metadata(entry).get(TERMINAL_REPLAY_METADATA_KEY)
+@dataclass(frozen=True)
+class DecodedTerminalMarker:
+    """Validated marker payload and the state observed when it was written."""
+
+    payload: dict[str, Any]
+    observed_state: StateGenerationFingerprint
+
+
+def decode_terminal_marker(entry: QueueEntry) -> DecodedTerminalMarker | None:
+    marker = entry.metadata.get(TERMINAL_REPLAY_METADATA_KEY)
     if not isinstance(marker, dict):
         return None
     version = marker.get("version")
     if type(version) is not int or version != TERMINAL_REPLAY_MARKER_VERSION:
         return None
-    if state_fingerprint_from_payload(marker.get("observed_state")) is None:
+    observed_state = state_fingerprint_from_payload(marker.get("observed_state"))
+    if observed_state is None:
         return None
     marker_status = str(marker.get("status") or "").strip().lower()
     if marker_status not in TERMINAL_STATUSES:
@@ -336,18 +344,20 @@ def terminal_replay_marker_from_entry(entry: Any) -> dict[str, Any] | None:
     entry_task_id = entry.task_id
     if not marker_task_id or not entry_task_id or marker_task_id != entry_task_id:
         return None
-    return marker
+    return DecodedTerminalMarker(marker, observed_state)
 
 
-def terminal_replay_marker_kind(entry: Any) -> TerminalReplayMarkerKind:
-    metadata = queue_entry_metadata(entry)
+def terminal_replay_marker_from_entry(entry: QueueEntry) -> dict[str, Any] | None:
+    decoded = decode_terminal_marker(entry)
+    return decoded.payload if decoded is not None else None
+
+
+def terminal_replay_marker_kind(entry: QueueEntry) -> TerminalReplayMarkerKind:
+    metadata = entry.metadata
     fence_only = metadata.get(TERMINAL_REPLAY_FENCE_ONLY_METADATA_KEY)
     if fence_only is not None and not isinstance(fence_only, bool):
         return TerminalReplayMarkerKind.INVALID_OR_UNSUPPORTED
-    marker_present = (
-        TERMINAL_REPLAY_METADATA_KEY in metadata
-        and metadata.get(TERMINAL_REPLAY_METADATA_KEY) is not None
-    )
+    marker_present = metadata.get(TERMINAL_REPLAY_METADATA_KEY) is not None
     if fence_only is True and marker_present:
         # Administrative fence-only rows and side-effect-bearing markers are
         # mutually exclusive.  Preserve a contradictory generation for manual
@@ -355,10 +365,19 @@ def terminal_replay_marker_kind(entry: Any) -> TerminalReplayMarkerKind:
         return TerminalReplayMarkerKind.INVALID_OR_UNSUPPORTED
     if not marker_present:
         return TerminalReplayMarkerKind.ABSENT
-    if terminal_replay_marker_from_entry(entry) is not None:
+    if decode_terminal_marker(entry) is not None:
         return TerminalReplayMarkerKind.VALID
     return TerminalReplayMarkerKind.INVALID_OR_UNSUPPORTED
 
 
-def terminal_replay_is_fence_only(entry: Any) -> bool:
-    return queue_entry_metadata(entry).get(TERMINAL_REPLAY_FENCE_ONLY_METADATA_KEY) is True
+def has_pending_terminal_replay(entry: QueueEntry) -> bool:
+    """Protect unfinished publication from cleanup and replacement.
+
+    Malformed or unsupported markers also protect the row and its artifacts.
+    Only a valid marker can be replayed automatically.
+    """
+    return terminal_replay_marker_kind(entry) is not TerminalReplayMarkerKind.ABSENT
+
+
+def terminal_replay_is_fence_only(entry: QueueEntry) -> bool:
+    return entry.metadata.get(TERMINAL_REPLAY_FENCE_ONLY_METADATA_KEY) is True

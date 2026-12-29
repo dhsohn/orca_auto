@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
-from contextlib import nullcontext
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 
@@ -38,6 +38,25 @@ def test_entry_to_dict_serializes_status_value() -> None:
 
     assert serialized["status"] == "running"
     assert serialized["queue_id"] == "q-1"
+
+
+def test_queue_schema_reports_all_missing_and_unknown_fields_without_rewriting(
+    tmp_path: Path,
+) -> None:
+    row = _entry("q-1")
+    del row["priority"], row["engine"]
+    row.update({"extra": 1, "another": 2})
+    original = json.dumps([row]).encode()
+    _queue_file(tmp_path).write_bytes(original)
+
+    with pytest.raises(store.QueueStoreCorruptError) as error:
+        store.list_queue(tmp_path)
+
+    assert str(error.value) == (
+        "Queue entry fields do not match the canonical schema: "
+        "missing=['engine', 'priority'] unknown=['another', 'extra']"
+    )
+    assert _queue_file(tmp_path).read_bytes() == original
 
 
 def test_list_queue_handles_missing_and_rejects_corrupt_json(
@@ -99,6 +118,46 @@ def test_list_queue_rejects_blank_or_duplicate_queue_ids(
 
     with pytest.raises(store.QueueStoreCorruptError, match="queue_id"):
         store.list_queue(tmp_path)
+
+
+@pytest.mark.parametrize("reject_at", ["after_save", "after_commit"])
+def test_queue_stays_locked_through_save_hooks_and_compensation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reject_at: str
+) -> None:
+    row = persistence.entry_from_dict(_entry("q-new"))
+    stages: list[str] = []
+
+    def check_lock(stage: str) -> None:
+        with pytest.raises(store.QueueLockTimeoutError):
+            store.list_queue(tmp_path, lock_timeout_seconds=0)
+        stages.append(stage)
+        if stage == reject_at:
+            raise ValueError(stage)
+
+    def save(root: Path, entries: Sequence[QueueEntry]) -> None:
+        check_lock("save" if entries else "restore")
+        persistence.save_entries(root, entries)
+
+    def append(entries: list[QueueEntry]) -> tuple[None, bool]:
+        entries.append(row)
+        return None, True
+
+    monkeypatch.setattr(store, "save_entries", save)
+    expected = ValueError if reject_at == "after_save" else store.QueueAfterCommitError
+    with pytest.raises(expected, match=reject_at):
+        store.mutate_entries(
+            tmp_path,
+            append,
+            after_save_fn=lambda: check_lock("after_save"),
+            after_commit_fn=lambda: check_lock("after_commit"),
+        )
+
+    if reject_at == "after_save":
+        assert stages == ["save", "after_save"]
+        assert store.list_queue(tmp_path, lock_timeout_seconds=0) == [row]
+    else:
+        assert stages == ["save", "after_save", "after_commit", "restore"]
+        assert store.list_queue(tmp_path, lock_timeout_seconds=0) == []
 
 
 def test_mutate_entries_compensates_row_when_post_commit_contract_rejects(
@@ -635,6 +694,85 @@ def test_dequeue_entry_if_pending_ignores_cancel_requested_entry(
     assert entries[0].cancel_requested is True
 
 
+@pytest.mark.parametrize(
+    ("task_id", "cancel_requested", "expected"),
+    [
+        ("original", False, False),
+        ("original", True, True),
+        ("replacement", True, False),
+    ],
+)
+def test_cancellation_reads_check_only_the_requested_id(
+    tmp_path: Path, task_id: str, cancel_requested: bool, expected: bool
+) -> None:
+    rows = [
+        _entry("other", task_id="original", cancel_requested=True),
+        _entry("target", task_id=task_id, cancel_requested=cancel_requested),
+    ]
+    _queue_file(tmp_path).write_text(json.dumps(rows), encoding="utf-8")
+    checked: list[str] = []
+
+    def accept(entry: QueueEntry) -> bool:
+        checked.append(entry.queue_id)
+        return entry.task_id == "original"
+
+    probe = store.QueueCancellationProbe(tmp_path, "target", accept_entry_fn=accept)
+    assert store.get_cancel_requested(tmp_path, "target", accept_entry_fn=accept) is expected
+    assert probe() is expected
+    assert probe() is expected
+    assert checked == ["target", "target"]
+
+
+def test_cancellation_probe_refreshes_after_replacement_and_retries_corrupt_queue(
+    tmp_path: Path,
+) -> None:
+    probe = store.QueueCancellationProbe(
+        tmp_path, "target", accept_entry_fn=lambda entry: entry.task_id == "original"
+    )
+    assert probe() is False
+    entry = persistence.entry_from_dict(_entry("target", task_id="original", cancel_requested=True))
+    persistence.save_entries(tmp_path, [entry])
+    assert probe() is True
+
+    duplicate = persistence.entry_to_dict(entry)
+    _queue_file(tmp_path).write_text(json.dumps([duplicate, duplicate]), encoding="utf-8")
+    for read in (probe, probe, lambda: store.get_cancel_requested(tmp_path, "target")):
+        with pytest.raises(store.QueueStoreCorruptError, match="duplicate queue_id"):
+            read()
+
+    persistence.save_entries(tmp_path, [replace(entry, task_id="replacement")])
+    assert probe() is False
+    assert store.get_cancel_requested(tmp_path, "target") is True
+
+
+def test_cancellation_probe_observes_commit_immediately_after_unlock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = persistence.entry_from_dict(_entry("target", status=QueueStatus.RUNNING))
+    persistence.save_entries(tmp_path, [entry])
+    original_lock = store.queue_lock
+    reads = 0
+
+    @contextmanager
+    def commit_after_unlock(root: Path, *, timeout_seconds: float) -> Iterator[None]:
+        nonlocal reads
+        assert timeout_seconds == 0.0
+        with original_lock(root, timeout_seconds=timeout_seconds):
+            reads += 1
+            yield
+        if reads == 1:
+            with original_lock(root):
+                persistence.save_entries(root, [replace(entry, cancel_requested=True)])
+
+    monkeypatch.setattr(store, "queue_lock", commit_after_unlock)
+    probe = store.QueueCancellationProbe(tmp_path, "target", accept_entry_fn=lambda _: True)
+
+    assert probe() is False
+    assert probe() is True
+    assert probe() is True
+    assert reads == 2
+
+
 def test_update_metadata_merges_without_changing_lifecycle_fields(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -780,3 +918,37 @@ def test_clear_terminal_scopes_keep_last_to_selected_entries(
     )
     remaining = store.list_queue(tmp_path)
     assert [entry.queue_id for entry in remaining] == ["q-foreign-new", "q-owned-new"]
+
+
+def test_clear_terminal_reports_removed_rows_in_queue_order(tmp_path: Path) -> None:
+    def completed(queue_id: str, second: int) -> dict[str, object]:
+        return _entry(
+            queue_id,
+            status=QueueStatus.COMPLETED,
+            finished_at=f"2026-04-19T00:00:{second:02d}+00:00",
+        )
+
+    rows = [
+        completed("q-old", 1),
+        _entry("q-active", status=QueueStatus.RUNNING),
+        completed("q-keep", 2),
+        completed("q-new-b", 3),
+        completed("q-new-a", 3),
+    ]
+    _queue_file(tmp_path).write_text(json.dumps(rows), encoding="utf-8")
+    removed: list[QueueEntry] = []
+
+    count = store.clear_terminal(
+        tmp_path,
+        keep_last=1,
+        retain_entry_fn=lambda entry: entry.queue_id == "q-keep",
+        after_save_fn=removed.extend,
+    )
+
+    assert count == 2
+    assert [entry.queue_id for entry in removed] == ["q-old", "q-new-a"]
+    assert [entry.queue_id for entry in store.list_queue(tmp_path)] == [
+        "q-active",
+        "q-keep",
+        "q-new-b",
+    ]

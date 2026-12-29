@@ -46,11 +46,11 @@ def _claim_queued_notifications(root: Path) -> list[QueueEnqueuedNotification]:
         notifications: list[QueueEnqueuedNotification] = []
         for index, entry in enumerate(entries):
             if (
-                not is_orca_queue_entry(entry)
-                or entry.status != QueueStatus.PENDING
+                entry.status != QueueStatus.PENDING
                 or entry.cancel_requested
-                or queue_record_sync_state(entry) != QUEUE_RECORD_SYNC_COMPLETE
                 or entry.metadata.get(QUEUED_NOTIFICATION_PENDING_KEY) is not True
+                or not is_orca_queue_entry(entry)
+                or queue_record_sync_state(entry) != QUEUE_RECORD_SYNC_COMPLETE
             ):
                 continue
             notifications.append(

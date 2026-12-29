@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +9,7 @@ import pytest
 from orca_auto.orca.evidence import parsed_frequency_analysis
 from orca_auto.orca.report.composer import collect_html_report_parts
 from orca_auto.orca.report.publication import write_job_html_report, write_report_files
+from orca_auto.orca.report.scan import _profile_chart_svg, scan_report_component
 from tests.engine_artifact_helpers import bind_report_generation, report_generation_target
 from tests.orca_output_helpers import (
     COORDS_BLOCK,
@@ -307,3 +309,106 @@ def test_repeated_scan_does_not_create_an_interior_barrier(tmp_path: Path) -> No
     assert parts and parts.scan
     assert len(parts.scan.segments) == 2
     assert parts.scan.forward_barrier_kcal is None
+
+
+@pytest.mark.parametrize(
+    ("count", "attempt", "irc_present", "expected_note"),
+    [
+        (0, 0, False, "from attempt 0"),
+        (2, None, False, ""),
+        (None, 1, False, None),
+        (1, 1, True, None),
+    ],
+)
+def test_scan_frequency_card_tracks_source_and_defers_to_irc(
+    tmp_path: Path,
+    count: int | None,
+    attempt: int | None,
+    irc_present: bool,
+    expected_note: str | None,
+) -> None:
+    write_scan_inp(tmp_path / "rxn.inp")
+    out_path = tmp_path / "rxn.out"
+    write_scan_out(out_path)
+    parts = collect_html_report_parts(tmp_path, _state(tmp_path, out_path))
+    assert parts is not None and parts.scan is not None
+    data = replace(parts.scan, imaginary_count=count, frequency_attempt_index=attempt)
+    component = scan_report_component(data, is_primary=False, irc_present=irc_present)
+    label = '<div class="metric-label">Imaginary frequencies</div>'
+    if expected_note is None:
+        assert label not in component.metrics_html
+    else:
+        note = f'<div class="metric-note">{expected_note}</div>' if expected_note else ""
+        assert (
+            f'{label}<div class="metric-value">{count}</div>{note}</div>' in component.metrics_html
+        )
+
+
+@pytest.mark.parametrize(
+    ("blocks", "count", "frequencies"),
+    [
+        ("", None, ()),
+        (SCAN_FREQ_BLOCK, 1, ()),
+        (
+            SCAN_FREQ_BLOCK.replace("-155.30 cm**-1 ***imaginary mode***", "55.30 cm**-1")
+            + SCAN_MODES_BLOCK,
+            0,
+            (55.30,),
+        ),
+    ],
+    ids=["no-analysis", "no-vectors", "lowest-real-mode"],
+)
+def test_scan_counts_imaginary_frequencies_independently_of_mode_summaries(
+    tmp_path: Path, blocks: str, count: int | None, frequencies: tuple[float, ...]
+) -> None:
+    write_scan_inp(tmp_path / "rxn.inp")
+    out_path = tmp_path / "rxn.out"
+    out_path.write_text(COORDS_BLOCK + SCAN_SURFACE_BLOCK + blocks, encoding="utf-8")
+
+    parts = collect_html_report_parts(tmp_path, _state(tmp_path, out_path))
+
+    assert parts is not None and parts.scan is not None
+    assert parts.scan.imaginary_count == count
+    assert tuple(mode.frequency_cm for mode in parts.scan.mode_summaries) == frequencies
+
+
+def test_scan_attempt_details_stay_aligned_across_a_missing_output(tmp_path: Path) -> None:
+    write_scan_inp(tmp_path / "rxn.inp")
+    final = tmp_path / "rxn.out"
+    write_scan_out(final)
+    first = tmp_path / "first.out"
+    first.write_text("THE CALCULATED SURFACE USING THE 'ACTUAL ENERGY'\n1.0 -100.0\n2.0 -99.99\n")
+    state = _state(tmp_path, final)
+    state["attempts"] = [
+        {"index": 4, "out_path": str(first), "patch_actions": ["resume_scan"]},
+        {"index": 5, "out_path": str(tmp_path / "missing.out")},
+        {"index": 7, "out_path": str(final), "patch_actions": ["stop"]},
+    ]
+
+    parts = collect_html_report_parts(tmp_path, state)
+
+    assert parts and parts.scan
+    assert [(r.index, r.label, r.detail, r.terminal_actions) for r in parts.scan.attempts] == [
+        (4, "initial relaxed scan", "2", ()),
+        (5, "resume", "", ()),
+        (7, "attempt", "3", ("stop",)),
+    ]
+    assert [segment.attempt_index for segment in parts.scan.segments] == [4, 7]
+
+
+def test_scan_chart_shares_energy_reference_across_single_point_attempts(tmp_path: Path) -> None:
+    write_scan_inp(tmp_path / "rxn.inp")
+    out = tmp_path / "rxn.out"
+    write_scan_out(out)
+    parts = collect_html_report_parts(tmp_path, _state(tmp_path, out))
+    assert parts and parts.scan
+    data = parts.scan
+    segment = data.segments[0]
+    first = replace(segment, points=segment.points[:1])
+    retry = replace(segment, attempt_index=2, role="attempt", points=segment.points[-1:])
+
+    assert _profile_chart_svg(replace(data, segments=(first,))) == ""
+    svg = _profile_chart_svg(replace(data, segments=(first, retry)))
+    assert '<circle cx="81.2" cy="35.4"' in svg
+    assert '<circle cx="722.8" cy="278.0"' in svg
+    assert "<polyline" not in svg

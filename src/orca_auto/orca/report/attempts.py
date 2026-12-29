@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import html
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
+from itertools import repeat
 from pathlib import Path
 from typing import Any, TypeVar
 
-from ..evidence import parsed_frequency_analysis, parsed_optimization_progress
+from ..evidence import parsed_final_output, parsed_frequency_analysis, parsed_optimization_progress
 from ..frequencies import FrequencyAnalysis
 from ..orca_opt_progress import OptProgress
+from ..parser import OrcaResult
 from ..statuses import AnalyzerStatus
 from .render import metric_card
 
@@ -61,11 +63,16 @@ def attempt_role(creating_actions: Sequence[str]) -> str:
 
 
 def attempt_report_rows(
-    attempts: Sequence[Mapping[str, Any]], initial_label: str
+    attempts: Sequence[Mapping[str, Any]],
+    initial_label: str,
+    *,
+    details: Iterable[str] | None = None,
 ) -> tuple[AttemptReportRow, ...]:
-    """Rows for job types without a per-attempt detail column (Opt, SP)."""
+    """Build one row per attempt, including a blank detail for any missing output."""
+    if details is None:
+        details = repeat("", len(attempts))
     rows: list[AttemptReportRow] = []
-    for position, attempt in enumerate(attempts):
+    for position, (attempt, detail) in enumerate(zip(attempts, details, strict=True)):
         if position == 0:
             label = initial_label
         else:
@@ -77,18 +84,11 @@ def attempt_report_rows(
                 analyzer_status=analyzer_status_text(attempt.get("analyzer_status")),
                 analyzer_reason=str(attempt.get("analyzer_reason") or ""),
                 duration_text=duration_text(attempt.get("started_at"), attempt.get("ended_at")),
-                detail="",
+                detail=detail,
                 terminal_actions=attempt_actions(attempt) if position == len(attempts) - 1 else (),
             )
         )
     return tuple(rows)
-
-
-def with_details(
-    rows: Sequence[AttemptReportRow], details: Sequence[str]
-) -> tuple[AttemptReportRow, ...]:
-    """``rows`` with their per-attempt detail column filled from ``details``."""
-    return tuple(replace(row, detail=detail) for row, detail in zip(rows, details, strict=True))
 
 
 def attempt_out_path(attempt: Mapping[str, Any]) -> Path | None:
@@ -100,15 +100,29 @@ def attempt_out_path(attempt: Mapping[str, Any]) -> Path | None:
     return out_path if out_path.exists() else None
 
 
-def parse_attempt_output(attempt: Mapping[str, Any], parse: Callable[[Path], T]) -> T | None:
-    """``parse`` of the attempt's output; ``None`` when it is absent or unreadable."""
-    out_path = attempt_out_path(attempt)
+def parse_optional_output(out_path: Path | None, parse: Callable[[Path], T]) -> T | None:
+    """Return no evidence for a missing or unreadable file. Propagate parser errors."""
     if out_path is None:
         return None
     try:
         return parse(out_path)
     except OSError:
         return None
+
+
+def parse_attempt_output(attempt: Mapping[str, Any], parse: Callable[[Path], T]) -> T | None:
+    """``parse`` of the attempt's output; ``None`` when it is absent or unreadable."""
+    return parse_optional_output(attempt_out_path(attempt), parse)
+
+
+def optional_final_output(
+    out_path: Path | None,
+) -> tuple[OrcaResult | None, FrequencyAnalysis | None]:
+    """Read final facts for reports that can still render without them.
+
+    Each report decides separately whether to show frequencies from an earlier attempt.
+    """
+    return parse_optional_output(out_path, parsed_final_output) or (None, None)
 
 
 def latest_attempt_with_content(
@@ -194,20 +208,22 @@ def earlier_attempt_frequency_note(attempt_index: int) -> str:
     return f"from attempt {attempt_index}, not the final output"
 
 
-def final_or_latest_frequency_evidence(
-    attempts: Sequence[Mapping[str, Any]],
-    final_output: Path | None,
-    final_analysis: FrequencyAnalysis | None,
-) -> FrequencyEvidence | None:
-    """The final output's frequency section, else the latest attempt's (Opt and SP reports)."""
-    if final_analysis is not None and final_output is not None:
-        return FrequencyEvidence(
-            final_analysis, attempt_index_for_output(attempts, final_output), True
-        )
+def final_result_and_frequencies(
+    attempts: Sequence[Mapping[str, Any]], final_output: Path | None
+) -> tuple[OrcaResult | None, FrequencyEvidence | None]:
+    """Prefer the final output for Opt and SP so their cards agree with the SI block.
+
+    Only the frequency section can fall back to an earlier attempt. Keep its
+    source so the report can label it separately from the final result.
+    """
+    result, analysis = optional_final_output(final_output)
+    if analysis is not None and final_output is not None:
+        index = attempt_index_for_output(attempts, final_output)
+        return result, FrequencyEvidence(analysis, index, True)
     analysis, index = latest_frequency_analysis(attempts)
     if analysis is None:
-        return None
-    return FrequencyEvidence(analysis, index, False)
+        return result, None
+    return result, FrequencyEvidence(analysis, index, False)
 
 
 def latest_frequency_evidence(

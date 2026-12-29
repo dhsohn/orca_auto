@@ -16,23 +16,9 @@ from .priority import normalize_queue_priority
 from .types import QueueEntry, QueueStatus
 
 QUEUE_LOCK_NAME = "queue.lock"
-_QUEUE_ENTRY_FIELDS = frozenset(
-    {
-        "queue_id",
-        "app_name",
-        "task_id",
-        "task_kind",
-        "engine",
-        "status",
-        "priority",
-        "enqueued_at",
-        "started_at",
-        "finished_at",
-        "cancel_requested",
-        "error",
-        "metadata",
-    }
-)
+_IDENTITY_FIELDS = ("queue_id", "app_name", "task_id", "task_kind", "engine")
+_TEXT_FIELDS = (*_IDENTITY_FIELDS, "status", "enqueued_at", "started_at", "finished_at", "error")
+_QUEUE_ENTRY_FIELDS = frozenset((*_TEXT_FIELDS, "priority", "cancel_requested", "metadata"))
 
 
 class QueueStoreCorruptError(RuntimeError):
@@ -66,28 +52,18 @@ def entry_to_dict(entry: QueueEntry) -> dict[str, Any]:
 
 
 def entry_from_dict(raw: dict[str, Any]) -> QueueEntry:
-    missing = _QUEUE_ENTRY_FIELDS - set(raw)
-    unknown = set(raw) - _QUEUE_ENTRY_FIELDS
-    if missing or unknown:
+    fields = raw.keys()
+    if fields != _QUEUE_ENTRY_FIELDS:
+        missing = sorted(_QUEUE_ENTRY_FIELDS - fields)
+        unknown = sorted(fields - _QUEUE_ENTRY_FIELDS)
         raise QueueStoreCorruptError(
             "Queue entry fields do not match the canonical schema: "
-            f"missing={sorted(missing)} unknown={sorted(unknown)}"
+            f"missing={missing} unknown={unknown}"
         )
-    for key in (
-        "queue_id",
-        "app_name",
-        "task_id",
-        "task_kind",
-        "engine",
-        "status",
-        "enqueued_at",
-        "started_at",
-        "finished_at",
-        "error",
-    ):
+    for key in _TEXT_FIELDS:
         if not isinstance(raw[key], str):
             raise QueueStoreCorruptError(f"Queue entry field {key!r} must be a string")
-    for key in ("queue_id", "app_name", "task_id", "task_kind", "engine"):
+    for key in _IDENTITY_FIELDS:
         if not raw[key].strip():
             raise QueueStoreCorruptError(f"Queue entry field {key!r} must not be blank")
     if type(raw["priority"]) is not int:

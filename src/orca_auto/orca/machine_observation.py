@@ -38,6 +38,7 @@ from orca_auto.core.artifacts import EXECUTION_PROVENANCE_FILE, RUN_REPORT_JSON_
 from orca_auto.core.statuses import STATUS_PENDING, STATUS_QUEUED
 from orca_auto.core.utils import copy_dict_or_empty as _dict
 from orca_auto.core.utils import normalize_text
+from orca_auto.core.utils.persistence import file_signature
 
 from .completion_rules import completion_mode, geometry_scope
 from .out_analyzer import analyze_output
@@ -72,6 +73,7 @@ REPORT_NOT_APPLICABLE = "not-applicable"
 REPORT_GENERATION_FAILED = "generation-failed"
 _REPORT_OUTCOMES = frozenset({REPORT_PRODUCED, REPORT_NOT_APPLICABLE, REPORT_GENERATION_FAILED})
 
+_MISSING_ARTIFACT_CODE = f"{PRODUCER_NAME}/required_artifact_unavailable"
 _CODE_TOKEN_RE = re.compile(r"[^a-z0-9._-]+")
 _MAX_CODE_LENGTH = 200
 _CODE_HASH_LENGTH = 16
@@ -131,20 +133,6 @@ class ReceiptDigest:
         return self._digest.hexdigest()
 
 
-def _unavailable_receipt(
-    *, required: bool, role: str, media_type: str, status: str
-) -> dict[str, Any]:
-    return {
-        "status": status,
-        "required": bool(required),
-        "role": role,
-        "path": None,
-        "media_type": media_type,
-        "bytes": None,
-        "byte_sha256": None,
-    }
-
-
 def artifact_receipt(
     package_root: Path,
     candidate: Path | None,
@@ -153,13 +141,18 @@ def artifact_receipt(
     role: str,
     media_type: str,
 ) -> dict[str, Any]:
+    """Include file details only after verifying the entire read."""
+    receipt: dict[str, Any] = {
+        "status": "missing",
+        "required": bool(required),
+        "role": role,
+        "path": None,
+        "media_type": media_type,
+        "bytes": None,
+        "byte_sha256": None,
+    }
     if candidate is None:
-        return _unavailable_receipt(
-            required=required,
-            role=role,
-            media_type=media_type,
-            status="missing",
-        )
+        return receipt
     try:
         root = package_root.resolve(strict=True)
         raw_candidate = candidate if candidate.is_absolute() else root / candidate
@@ -172,43 +165,20 @@ def artifact_receipt(
         with resolved.open("rb") as stream:
             content.consume(stream)
         after = resolved.stat()
-        if (
-            before.st_dev,
-            before.st_ino,
-            before.st_size,
-            before.st_mtime_ns,
-            before.st_ctime_ns,
-        ) != (
-            after.st_dev,
-            after.st_ino,
-            after.st_size,
-            after.st_mtime_ns,
-            after.st_ctime_ns,
-        ) or content.size != before.st_size:
+        if file_signature(before) != file_signature(after) or content.size != before.st_size:
             raise ValueError
     except FileNotFoundError:
-        return _unavailable_receipt(
-            required=required,
-            role=role,
-            media_type=media_type,
-            status="missing",
-        )
+        return receipt
     except (OSError, ValueError):
-        return _unavailable_receipt(
-            required=required,
-            role=role,
-            media_type=media_type,
-            status="invalid",
-        )
-    return {
-        "status": "available",
-        "required": bool(required),
-        "role": role,
-        "path": relative.as_posix(),
-        "media_type": media_type,
-        "bytes": content.size,
-        "byte_sha256": content.hexdigest(),
-    }
+        receipt["status"] = "invalid"
+        return receipt
+    receipt.update(
+        status="available",
+        path=relative.as_posix(),
+        bytes=content.size,
+        byte_sha256=content.hexdigest(),
+    )
+    return receipt
 
 
 @dataclass(frozen=True)
@@ -393,13 +363,59 @@ def _scientific_results(
     return data
 
 
-def _receipt(
-    generation_dir: Path, artifact_id: str, candidate: Path | None, *, required: bool
-) -> dict[str, Any]:
-    role, media_type = ARTIFACT_ROLES[artifact_id]
-    return artifact_receipt(
-        generation_dir, candidate, required=required, role=role, media_type=media_type
-    )
+def _artifact_receipts(
+    generation_dir: Path,
+    *,
+    primary_path: str,
+    last_out_path: str,
+    output_required: bool,
+    reports: Sequence[ArtifactResult],
+    provenance_required: bool,
+) -> dict[str, dict[str, Any]]:
+    """Collect receipts using the run outcome before scientific verification."""
+    artifacts: dict[str, dict[str, Any]] = {}
+
+    def add(artifact_id: str, path: Path | None, *, required: bool) -> None:
+        # Missing required paths still need a receipt to block delivery.
+        if path is None and not required:
+            return
+        role, media_type = ARTIFACT_ROLES[artifact_id]
+        artifacts[artifact_id] = artifact_receipt(
+            generation_dir, path, required=required, role=role, media_type=media_type
+        )
+
+    add("input", Path(primary_path) if primary_path else None, required=True)
+    add("orca-output", Path(last_out_path) if last_out_path else None, required=output_required)
+    for report in reports:
+        add(report.artifact_id, report.path, required=False)
+    if provenance_required:
+        add(
+            EXECUTION_PROVENANCE_ARTIFACT_ID,
+            generation_dir / EXECUTION_PROVENANCE_FILE,
+            required=True,
+        )
+    return artifacts
+
+
+def _delivery(*, finished: bool, complete: bool) -> dict[str, Any]:
+    """Delivery describes required files independently of the operation outcome."""
+    if not finished:
+        return {"status": "pending", "codes": []}
+    if complete:
+        return {"status": "complete", "codes": []}
+    return {"status": "incomplete", "codes": [_MISSING_ARTIFACT_CODE]}
+
+
+def _handoff(*, finished: bool, complete: bool, outcome: str, reason: str) -> dict[str, Any]:
+    """An unsuccessful operation takes precedence over missing files."""
+    if not finished:
+        return {"status": "pending", "codes": []}
+    if outcome != "succeeded":
+        code = machine_code(PRODUCER_NAME, reason, fallback="operation_not_ready")
+        return {"status": "blocked", "codes": [code]}
+    if not complete:
+        return {"status": "blocked", "codes": [_MISSING_ARTIFACT_CODE]}
+    return {"status": "ready", "codes": []}
 
 
 def build_machine_observation(
@@ -426,35 +442,21 @@ def build_machine_observation(
     phase, outcome = machine_lifecycle(status)
     operation_id = normalized_text(job.get("id")) or normalized_text(engine_payload.get("run_id"))
 
-    primary_path = normalized_text(input_payload.get("primary_path"))
-    artifacts: dict[str, dict[str, Any]] = {
-        "input": _receipt(
-            generation_dir, "input", Path(primary_path) if primary_path else None, required=True
-        )
-    }
-    last_out_path = normalized_text(final_result.get("last_out_path"))
-    if last_out_path or outcome == "succeeded":
-        artifacts["orca-output"] = _receipt(
-            generation_dir,
-            "orca-output",
-            Path(last_out_path) if last_out_path else None,
-            required=outcome == "succeeded",
-        )
-    for report in reports:
-        if report.path is not None:
-            artifacts[report.artifact_id] = _receipt(
-                generation_dir, report.artifact_id, report.path, required=False
-            )
-    if result_details.get("execution_provenance_artifact"):
-        artifacts[EXECUTION_PROVENANCE_ARTIFACT_ID] = _receipt(
-            generation_dir,
-            EXECUTION_PROVENANCE_ARTIFACT_ID,
-            generation_dir / EXECUTION_PROVENANCE_FILE,
-            required=True,
-        )
-
+    artifacts = _artifact_receipts(
+        generation_dir,
+        primary_path=normalized_text(input_payload.get("primary_path")),
+        last_out_path=normalized_text(final_result.get("last_out_path")),
+        output_required=outcome == "succeeded",
+        reports=reports,
+        provenance_required=bool(result_details.get("execution_provenance_artifact")),
+    )
     science = _scientific_results(generation_dir, artifacts)
-    if outcome != "succeeded" and science["status"] == "verified":
+    # Both the operation and its evidence must agree on success. Keep the
+    # original execution status and reason in the payload summary.
+    if outcome == "succeeded" and science["status"] != "verified":
+        outcome = "uncertain" if science["status"] == "unknown" else "failed"
+        reason = str(science["reason"])
+    elif outcome != "succeeded" and science["status"] == "verified":
         science["status"] = "unknown"
         science["reason"] = reason or "operation_not_succeeded"
         science["stationary_point"] = "unverified"
@@ -462,30 +464,9 @@ def build_machine_observation(
     generation_outcomes = _report_generation_results(reports)
     if generation_outcomes is not None:
         result_details["report_generation"] = generation_outcomes
-    if outcome == "succeeded" and science["status"] != "verified":
-        outcome = "uncertain" if science["status"] == "unknown" else "failed"
-        reason = str(science["reason"])
+
     complete = required_delivery_complete(artifacts)
-    if phase != "finished":
-        handoff_status = "pending"
-        delivery_status = "pending"
-        handoff_codes: list[str] = []
-        delivery_codes: list[str] = []
-    else:
-        delivery_status = "complete" if complete else "incomplete"
-        delivery_codes = [] if complete else ["orca_auto/required_artifact_unavailable"]
-        if outcome == "succeeded" and complete:
-            handoff_status = "ready"
-            handoff_codes = []
-        else:
-            handoff_status = "blocked"
-            handoff_codes = [
-                machine_code(
-                    PRODUCER_NAME,
-                    reason if outcome != "succeeded" else "required_artifact_unavailable",
-                    fallback="operation_not_ready",
-                )
-            ]
+    finished = phase == "finished"
     lifecycle_codes = (
         []
         if outcome in {"pending", "succeeded"}
@@ -496,8 +477,8 @@ def build_machine_observation(
         "producer": {"name": PRODUCER_NAME, "version": __version__},
         "operation": {"id": operation_id, "kind": OPERATION_KIND},
         "lifecycle": {"phase": phase, "outcome": outcome, "codes": lifecycle_codes},
-        "handoff": {"status": handoff_status, "codes": handoff_codes},
-        "delivery": {"status": delivery_status, "codes": delivery_codes},
+        "handoff": _handoff(finished=finished, complete=complete, outcome=outcome, reason=reason),
+        "delivery": _delivery(finished=finished, complete=complete),
         "artifacts": artifacts,
         "lineage": {"trace_id": None, "upstream": []},
         "payload": {

@@ -25,6 +25,7 @@ from .schema import (
     reject_unknown_config_fields as _reject_unknown_config_fields,
 )
 
+INVALID_MAPPING_MESSAGE = "YAML top-level is not a mapping: {path}"
 DEFAULT_CONFIG_FILENAME = "orca_auto.yaml"
 ORCA_AUTO_CONFIG_ENV_VAR = "ORCA_AUTO_CONFIG"
 SECURE_CONFIG_FILE_MODE = 0o600
@@ -128,29 +129,29 @@ def discover_shared_config_path(explicit: str | Path | None) -> str | None:
     return str(home_default) if home_default.exists() else None
 
 
+def _parse_yaml_document(payload: str) -> object:
+    if not payload.strip():
+        return {}
+    loader = UniqueKeySafeLoader(payload)
+    try:
+        # No node means a comments-only document. An explicit null (even a
+        # bare document marker) has a node and must fail the mapping check.
+        node = loader.get_single_node()
+        if node is None:
+            return {}
+        return loader.construct_document(node)  # type: ignore[no-untyped-call]
+    finally:
+        loader.dispose()  # type: ignore[no-untyped-call]
+
+
 def load_yaml_mapping(
     config_path: str | Path,
     *,
-    invalid_message: str = "YAML top-level is not a mapping: {path}",
+    invalid_message: str = INVALID_MAPPING_MESSAGE,
 ) -> tuple[Path, dict[str, Any]]:
     path = Path(config_path).expanduser().resolve()
     try:
-        with path.open("r", encoding="utf-8") as handle:
-            payload = handle.read()
-        if not payload.strip():
-            parsed = {}
-        else:
-            parsed = yaml.load(payload, Loader=UniqueKeySafeLoader)
-        if parsed is None:
-            node = yaml.compose(payload, Loader=UniqueKeySafeLoader)
-            empty_document = node is None
-        else:
-            empty_document = False
-        if empty_document:
-            # No YAML node (empty, whitespace, or comments-only) means that all
-            # settings are omitted. Every explicit null node remains malformed,
-            # including an otherwise-empty explicit document marker.
-            parsed = {}
+        parsed = _parse_yaml_document(path.read_text(encoding="utf-8"))
     except yaml.YAMLError:
         # PyYAML's exception text includes source snippets. Config files contain
         # bot tokens, so never propagate the raw parser message.
@@ -283,7 +284,7 @@ def load_shared_config(
     config_path: str | Path,
     *,
     missing_error: Callable[[Path], Exception] | None = None,
-    invalid_message: str = "YAML top-level is not a mapping: {path}",
+    invalid_message: str = INVALID_MAPPING_MESSAGE,
 ) -> tuple[Path, SharedConfig]:
     """Require, load, and validate the top-level sections of one ``orca_auto.yaml``."""
 
@@ -301,12 +302,7 @@ def load_shared_config(
 def messenger_mapping_from_root(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     """Return the configured ``messenger`` mapping."""
     root = raw if isinstance(raw, Mapping) else {}
-    if "messenger" not in root:
-        return {}
-    messenger_raw = root.get("messenger")
-    if isinstance(messenger_raw, Mapping):
-        return dict(messenger_raw)
-    raise ValueError("messenger section must be a mapping when configured.")
+    return configured_mapping_section(root, "messenger")
 
 
 def validated_runs_root_text(root_text: str) -> str:

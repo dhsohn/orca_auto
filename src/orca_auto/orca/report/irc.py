@@ -13,12 +13,10 @@ from ..completion_rules import is_constrained_ts_search
 from ..evidence import (
     CONSTRAINED_TS_SEARCH_NOTE,
     final_out_path,
-    parsed_final_output,
     parsed_output_facts,
 )
-from ..frequencies import ModeSummary, mode_summaries
+from ..frequencies import ModeSummary
 from ..out_analyzer import IRC_PATH_FOUND_NEEDLES, IRC_PATH_SUMMARY_RE
-from ..output_status import final_engine_text, is_execution_output_line, iter_output_lines
 from ..parser import OrcaResult
 from ..route_rules import RouteFacts
 from .attempts import (
@@ -29,14 +27,16 @@ from .attempts import (
     attempts_metric_card,
     latest_frequency_evidence,
     latest_optimization_progress,
+    optional_final_output,
     parse_attempt_output,
-    with_details,
+    parse_optional_output,
 )
-from .modes import vibrational_summary_section
+from .modes import summarize_vibrations, vibrational_summary_section
 from .path import (
     IrcPathPoint,
     PathPoint,
     attempt_detail_text,
+    execution_text_and_marker,
     iter_phase_table_rows,
     parse_path_summary,
     path_endpoints,
@@ -49,12 +49,15 @@ from .path import (
 from .render import (
     ReportComponent,
     ReportHeader,
+    calculation_level,
+    charge_multiplicity_text,
+    final_energy_card,
     job_meta_html,
     metric_card,
     relative_energy_cycle_chart_svg,
     status_badges,
 )
-from .settings import ReportSetting, match_dotted_setting, settings_table_html
+from .settings import ReportSetting, iter_settings_lines, match_dotted_setting, settings_table_html
 
 # The IRC driver announces itself with a banner and prints its settings as
 # dotted rows up to the first blank line; there is no "IRC settings" header.
@@ -140,17 +143,12 @@ def parse_irc_output_text(text: str) -> IrcParsedOutput:
     evidence. ``irc_marker_found`` is driver/path-summary presence on an
     execution line, not path convergence and not endpoint certification.
     """
-    lines = [
-        line
-        for line in iter_output_lines(final_engine_text(text))
-        if is_execution_output_line(line)
-    ]
-    execution_text = "".join(lines)
+    execution_text, marker_found = execution_text_and_marker(text, _irc_driver_line)
     return IrcParsedOutput(
         settings=_parse_irc_settings(execution_text),
         iterations=_parse_irc_iterations(execution_text),
         path_points=_parse_irc_path_summary(execution_text),
-        irc_marker_found=any(_irc_driver_line(line) for line in lines),
+        irc_marker_found=marker_found,
     )
 
 
@@ -168,12 +166,13 @@ def collect_irc_report_data(
     state: Mapping[str, Any], route: RouteFacts, header: ReportHeader
 ) -> IrcReportData:
     attempts = attempt_dicts(state)
-    rows = with_details(
-        attempt_report_rows(attempts, "initial IRC"),
-        [
+    rows = attempt_report_rows(
+        attempts,
+        "initial IRC",
+        details=(
             _irc_attempt_detail(parse_attempt_output(attempt, parse_irc_output))
             for attempt in attempts
-        ],
+        ),
     )
     optimization_steps, optimization_converged = _latest_opt_progress(attempts)
 
@@ -182,20 +181,12 @@ def collect_irc_report_data(
     # Another attempt's IRC data stays in its own attempt row; a missing or
     # unreadable final output has no IRC evidence rather than an older one.
     out_path = final_out_path(state)
-    parsed = _EMPTY_IRC_OUTPUT
-    result: OrcaResult | None = None
-    if out_path is not None:
-        try:
-            parsed = parse_irc_output(out_path)
-        except OSError:
-            parsed = _EMPTY_IRC_OUTPUT
-        try:
-            result, _analysis = parsed_final_output(out_path)
-        except OSError:
-            result = None
+    parsed = parse_optional_output(out_path, parse_irc_output) or _EMPTY_IRC_OUTPUT
+    result, _ = optional_final_output(out_path)
     frequency = latest_frequency_evidence(attempts, out_path)
     analysis = frequency.analysis if frequency is not None else None
 
+    imaginary_count, summaries = summarize_vibrations(analysis)
     return IrcReportData(
         header=header,
         ts_route=route.is_ts,
@@ -211,8 +202,8 @@ def collect_irc_report_data(
         optimization_steps=optimization_steps,
         optimization_converged=optimization_converged,
         result=result,
-        imaginary_count=analysis.imaginary_count() if analysis is not None else None,
-        mode_summaries=mode_summaries(analysis, None) if analysis is not None else (),
+        imaginary_count=imaginary_count,
+        mode_summaries=summaries,
         constrained_ts_search=is_constrained_ts_search(route),
         frequency_source_note=frequency.source_note() if frequency is not None else "",
     )
@@ -280,7 +271,7 @@ def irc_report_component(
 def _parse_irc_settings(text: str) -> tuple[ReportSetting, ...]:
     settings: list[ReportSetting] = []
     in_settings = False
-    for line in text.splitlines():
+    for line in iter_settings_lines(text):
         if not in_settings:
             if _IRC_SETTINGS_HEADER_RE.search(line):
                 in_settings = True
@@ -397,22 +388,13 @@ def _optimization_section_html(data: IrcReportData) -> str:
 
 def _calculation_summary_html(data: IrcReportData) -> str:
     rows: list[tuple[str, str]] = []
-    level = "/".join(part for part in (data.method, data.basis_set) if part)
+    level = calculation_level(data.method, data.basis_set)
     if level:
         rows.append(("Level", level))
     if data.formula:
         rows.append(("Formula", data.formula))
     if data.result is not None:
-        rows.append(
-            (
-                "Charge / multiplicity",
-                (
-                    f"{data.result.charge} / {data.result.multiplicity}"
-                    if data.result.electronic_state_verified
-                    else "unavailable"
-                ),
-            )
-        )
+        rows.append(("Charge / multiplicity", charge_multiplicity_text(data.result)))
         if data.result.energy_hartree is not None:
             rows.append(("Final energy", f"{data.result.energy_hartree:.8f} Eh"))
     if not rows:
@@ -455,12 +437,8 @@ def _irc_metric_cards(
             metric_card(label, f"{endpoint.relative_kcal:+.2f} <small>kcal/mol</small>", note)
         )
     if is_primary and data.result is not None and data.result.energy_hartree is not None:
-        level = "/".join(part for part in (data.method, data.basis_set) if part)
-        cards.append(
-            metric_card(
-                "Final energy", f"{data.result.energy_hartree:.6f} <small>Eh</small>", level
-            )
-        )
+        level = calculation_level(data.method, data.basis_set)
+        cards.append(final_energy_card(data.result.energy_hartree, level))
     if not optimization_elsewhere and data.optimization_steps:
         cards.append(
             metric_card(

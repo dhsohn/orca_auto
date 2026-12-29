@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from orca_auto.activity.model import ActivityRecord, path_aliases, sort_key
+from orca_auto.activity.model import ActivityRecord, directory_key, resolve_activity_path, sort_key
 from orca_auto.core.paths.validation import has_edge_whitespace
 from orca_auto.core.queue.types import QueueEntry, QueueStatus, effective_queue_status
 from orca_auto.core.statuses import ACTIVE_STATUSES, STATUS_FAILED, is_queue_active_status
@@ -15,17 +15,6 @@ from orca_auto.orca.queue import entries as queue_entries
 from . import _orca
 
 CatalogRow = tuple[QueueEntry, ActivityRecord]
-
-
-def _resolved_target(target: str) -> str:
-    try:
-        return str(Path(target).expanduser().resolve())
-    except (OSError, RuntimeError):
-        return ""
-
-
-def _row_directory(record: ActivityRecord) -> tuple[str, ...]:
-    return path_aliases(record.metadata.get("reaction_dir", ""))[:1]
 
 
 def target_rows(rows: list[CatalogRow], target: str) -> tuple[list[CatalogRow], str]:
@@ -47,18 +36,24 @@ def target_rows(rows: list[CatalogRow], target: str) -> tuple[list[CatalogRow], 
     named = [row for row in rows if target in row[1].ids]
     if named:
         return named, ""
-    resolved = _resolved_target(target)
+    path = resolve_activity_path(target)
+    resolved = str(path) if path is not None else ""
     wanted = {target, resolved} - {""}
-    matches = [row for row in rows if wanted.intersection(row[1].aliases)]
-    directories = {_row_directory(record) for _entry, record in matches}
-    if matches and resolved and (resolved,) not in directories and Path(resolved).is_dir():
+    matches = [row for row in rows if not wanted.isdisjoint(row[1].aliases)]
+    if not matches:
+        return [], ""
+
+    directories = {
+        directory_key(record.metadata.get("reaction_dir", "")) for _entry, record in matches
+    }
+    if path is not None and resolved not in directories and path.is_dir():
         return matches, resolved
-    if len(matches) > 1 and (len(directories) > 1 or () in directories):
+    if len(matches) > 1 and (len(directories) > 1 or "" in directories):
         return matches, ""
     active = [row for row in matches if is_queue_active_status(row[1].status)]
     if active:
         return active, ""
-    return ([max(matches, key=lambda row: sort_key(row[1]))] if matches else []), ""
+    return [max(matches, key=lambda row: sort_key(row[1]))], ""
 
 
 def _payload(status: str, reason: str = "", record: ActivityRecord | None = None) -> dict[str, Any]:

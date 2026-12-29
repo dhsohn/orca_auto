@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from orca_auto.core.queue.types import QueueEntry
+from orca_auto.core.queue.types import QueueEntry, QueueStatus
 from orca_auto.core.queue.worker.admission import select_next_claimable_entry
 
 from ..config import AppConfig
@@ -22,12 +22,12 @@ def queue_root(cfg: AppConfig) -> Path:
     return Path(cfg.runtime.allowed_root).expanduser().resolve()
 
 
-def list_orca_rows(cfg: AppConfig) -> list[QueueEntry]:
+def list_orca_rows(cfg: AppConfig, *, status_filter: str | None = None) -> list[QueueEntry]:
     """ORCA rows at the queue root; a missing root lists nothing and is not created."""
     root = queue_root(cfg)
     if not root.exists():
         return []
-    return list_queue(root)
+    return list_queue(root, status_filter=status_filter)
 
 
 def peek_next_entry(
@@ -44,7 +44,7 @@ def peek_next_entry(
     """
     # The listing holds ORCA rows only, so a foreign row never reaches the skip predicate.
     return select_next_claimable_entry(
-        list_orca_rows(cfg),
+        list_orca_rows(cfg, status_filter=QueueStatus.PENDING.value),
         accept_entry_fn=(None if skip_entry_fn is None else lambda entry: not skip_entry_fn(entry)),
     )
 

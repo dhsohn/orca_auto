@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Literal, TypeVar
 
 from ..utils.lock import FileLockTimeoutError, file_lock
-from ..utils.persistence import now_utc_iso, resolve_root_path
+from ..utils.persistence import FileSignature, file_signature, now_utc_iso, resolve_root_path
 from .deferral import ADMISSION_DEFERRAL_METADATA_KEY, queue_entry_admission_is_deferred
 from .persistence import (
     QUEUE_LOCK_NAME,
@@ -167,6 +167,24 @@ def list_queue(root: str | Path, *, lock_timeout_seconds: float = 10.0) -> list[
         return load_entries(resolved_root)
 
 
+def _restore_under_lock(
+    root: Path, original: list[QueueEntry], provisional: list[QueueEntry]
+) -> tuple[QueueCompensationOutcome, BaseException | None, BaseException | None]:
+    """Return the restoration outcome and any write and verification failures."""
+    try:
+        save_entries(root, original)
+    except BaseException as write_error:  # noqa: BLE001
+        # A reload can prove the provisional rows are still visible. Even if
+        # the original rows are visible, a failed save cannot prove durability.
+        try:
+            still_provisional = load_entries(root) == provisional
+        except BaseException as read_error:  # noqa: BLE001
+            return "unknown", write_error, read_error
+        outcome: QueueCompensationOutcome = "not_restored" if still_provisional else "unknown"
+        return outcome, write_error, None
+    return "restored", None, None
+
+
 def mutate_entries(
     root: str | Path,
     mutator: Callable[[list[Any]], tuple[_MutationResultT, bool]],
@@ -192,45 +210,27 @@ def mutate_entries(
         # Calls without ``after_commit_fn`` never restore and skip the copy.
         original_entries = copy.deepcopy(entries) if after_commit_fn is not None else []
         result, changed = mutator(entries)
-        if changed:
-            save_entries(resolved_root, entries)
-            if after_save_fn is not None:
-                after_save_fn()
-            if after_commit_fn is not None:
-                try:
-                    after_commit_fn()
-                except BaseException as after_commit_error:
-                    # The queue lock is still held, so no worker can claim
-                    # the provisional row before its failed publication
-                    # contract is compensated.
-                    compensation_error: BaseException | None = None
-                    verification_error: BaseException | None = None
-                    compensation_outcome: QueueCompensationOutcome = "restored"
-                    try:
-                        save_entries(resolved_root, original_entries)
-                    except BaseException as rollback_error:  # noqa: BLE001
-                        compensation_error = rollback_error
-                        try:
-                            visible_entries = list(load_entries(resolved_root))
-                            if visible_entries == entries:
-                                compensation_outcome = "not_restored"
-                            else:
-                                # A compensation write that reported an
-                                # error is not durably proven even when a
-                                # reload currently resembles the original
-                                # rows. Only a clean save return establishes
-                                # the restored outcome.
-                                compensation_outcome = "unknown"
-                        except BaseException as reload_error:  # noqa: BLE001
-                            compensation_outcome = "unknown"
-                            verification_error = reload_error
-                    raise QueueAfterCommitError(
-                        after_commit_error=after_commit_error,
-                        compensation_outcome=compensation_outcome,
-                        provisional_result=result,
-                        compensation_error=compensation_error,
-                        verification_error=verification_error,
-                    ) from after_commit_error
+        if not changed:
+            return result
+
+        save_entries(resolved_root, entries)
+        if after_save_fn is not None:
+            after_save_fn()
+        if after_commit_fn is not None:
+            try:
+                after_commit_fn()
+            except BaseException as rejection:
+                # No worker can claim the provisional row before compensation.
+                outcome, write_error, read_error = _restore_under_lock(
+                    resolved_root, original_entries, entries
+                )
+                raise QueueAfterCommitError(
+                    after_commit_error=rejection,
+                    compensation_outcome=outcome,
+                    provisional_result=result,
+                    compensation_error=write_error,
+                    verification_error=read_error,
+                ) from rejection
         return result
 
 
@@ -279,13 +279,13 @@ def clear_terminal(
         return 0
     removed_entries: list[QueueEntry] = []
 
+    def selected(entry: QueueEntry) -> bool:
+        return entry.status in TERMINAL_QUEUE_STATUSES and (
+            select_entry_fn is None or select_entry_fn(entry)
+        )
+
     def clear(entries: list[QueueEntry]) -> tuple[int, bool]:
-        terminal_entries = [
-            entry
-            for entry in entries
-            if entry.status in TERMINAL_QUEUE_STATUSES
-            and (select_entry_fn is None or select_entry_fn(entry))
-        ]
+        terminal_entries = [entry for entry in entries if selected(entry)]
         if not terminal_entries:
             return 0, False
 
@@ -295,27 +295,23 @@ def clear_terminal(
                 entry.queue_id for entry in terminal_entries if retain_entry_fn(entry)
             )
         if keep_last > 0:
-            terminal_entries = sorted(
-                terminal_entries,
+            terminal_entries.sort(
                 key=lambda entry: (_entry_timestamp(entry), entry.queue_id),
                 reverse=True,
             )
             kept_terminal_ids.update(entry.queue_id for entry in terminal_entries[:keep_last])
 
-        kept_entries = [
-            entry
-            for entry in entries
-            if entry.status not in TERMINAL_QUEUE_STATUSES
-            or (select_entry_fn is not None and not select_entry_fn(entry))
-            or entry.queue_id in kept_terminal_ids
-        ]
-        removed_count = len(entries) - len(kept_entries)
-        if removed_count <= 0:
+        # Partition the original order, not the recency order used for keep_last.
+        kept_entries: list[QueueEntry] = []
+        for entry in entries:
+            if selected(entry) and entry.queue_id not in kept_terminal_ids:
+                removed_entries.append(entry)
+            else:
+                kept_entries.append(entry)
+        if not removed_entries:
             return 0, False
-        kept_ids = {entry.queue_id for entry in kept_entries}
-        removed_entries.extend(entry for entry in entries if entry.queue_id not in kept_ids)
         entries[:] = kept_entries
-        return removed_count, True
+        return len(removed_entries), True
 
     removed_count = mutate_entries(
         resolved_root,
@@ -378,6 +374,20 @@ def dequeue_entry_if_pending(
     return mutate_entry_by_id(root, queue_id, dequeue, missing_result=None)
 
 
+def _cancel_requested_in_snapshot(
+    entries: Sequence[QueueEntry],
+    queue_id: str,
+    accept_entry_fn: Callable[[QueueEntry], bool] | None,
+) -> bool:
+    """Queue IDs are unique in a validated snapshot, even if the generation changed."""
+    for entry in entries:
+        if entry.queue_id == queue_id:
+            if accept_entry_fn is not None and not accept_entry_fn(entry):
+                return False
+            return bool(entry.cancel_requested)
+    return False
+
+
 class QueueCancellationProbe:
     """Memoize one generation's cancellation until the canonical file changes.
 
@@ -396,35 +406,28 @@ class QueueCancellationProbe:
         self.root = resolve_root_path(root)
         self.queue_id = queue_id
         self.accept_entry_fn = accept_entry_fn
-        self._signature: tuple[int, ...] | None = None
-        self._initialized = False
-        self._cancel_requested = False
+        # None means uninitialized. A missing file caches (None, False).
+        self._cached: tuple[FileSignature | None, bool] | None = None
 
-    def _file_signature(self) -> tuple[int, ...] | None:
+    def _file_signature(self) -> FileSignature | None:
         try:
             stat = queue_path(self.root).stat()
         except FileNotFoundError:
             return None
-        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        return file_signature(stat)
 
     def __call__(self) -> bool:
         signature = self._file_signature()
-        if self._initialized and signature == self._signature:
-            return self._cancel_requested
+        if self._cached is not None:
+            cached_signature, requested = self._cached
+            if signature == cached_signature:
+                return requested
         with queue_lock(self.root, timeout_seconds=0.0):
             entries = load_entries(self.root)
-            result = any(
-                entry.queue_id == self.queue_id
-                and self.accept_entry_fn(entry)
-                and entry.cancel_requested
-                for entry in entries
-            )
+            result = _cancel_requested_in_snapshot(entries, self.queue_id, self.accept_entry_fn)
             # Bind the value and signature under the SAME lock. A post-unlock
             # stat could label an old False with a newly committed cancellation.
-            signature = self._file_signature()
-            self._signature = signature
-            self._cancel_requested = result
-            self._initialized = True
+            self._cached = (self._file_signature(), result)
         return result
 
 
@@ -435,10 +438,8 @@ def get_cancel_requested(
     accept_entry_fn: Callable[[QueueEntry], bool] | None = None,
     lock_timeout_seconds: float = 10.0,
 ) -> bool:
-    for entry in list_queue(root, lock_timeout_seconds=lock_timeout_seconds):
-        if entry.queue_id == queue_id and (accept_entry_fn is None or accept_entry_fn(entry)):
-            return bool(entry.cancel_requested)
-    return False
+    entries = list_queue(root, lock_timeout_seconds=lock_timeout_seconds)
+    return _cancel_requested_in_snapshot(entries, queue_id, accept_entry_fn)
 
 
 def update_metadata(

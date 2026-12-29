@@ -10,8 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ..evidence import final_out_path, parsed_final_output, parsed_output_facts
-from ..frequencies import FrequencyAnalysis, ModeSummary, is_ts_refinement_banner, mode_summaries
-from ..output_status import final_engine_text, is_execution_output_line, iter_output_lines
+from ..frequencies import FrequencyAnalysis, ModeSummary, is_ts_refinement_banner
 from ..parser import KCAL_PER_HARTREE
 from ..parser.extractors import parse_optimization_cycles
 from .attempts import (
@@ -25,13 +24,13 @@ from .attempts import (
     latest_frequency_analysis,
     latest_optimization_progress,
     parse_attempt_output,
-    with_details,
 )
-from .modes import vibrational_summary_section
+from .modes import attempt_frequency_card, summarize_vibrations, vibrational_summary_section
 from .path import (
     NebPathPoint,
     PathPoint,
     attempt_detail_text,
+    execution_text_and_marker,
     iter_phase_table_rows,
     parse_path_summary,
     path_marker_index,
@@ -50,7 +49,7 @@ from .render import (
     relative_energy_cycle_chart_svg,
     status_badges,
 )
-from .settings import ReportSetting, match_dotted_setting, settings_table_html
+from .settings import ReportSetting, iter_settings_lines, match_dotted_setting, settings_table_html
 
 _NEB_SETTINGS_HEADER_RE = re.compile(r"^\s*NEB settings\s*$", re.IGNORECASE)
 _HEI_HEADER_RE = re.compile(r"\bE\(HEI\)-E\(0\)", re.IGNORECASE)
@@ -121,10 +120,8 @@ class NebReportData:
 
 def parse_neb_output_text(text: str) -> NebParsedOutput:
     """NEB facts of decoded output text; ``parse_neb_output`` memoizes this per file."""
-    text = "".join(
-        line
-        for line in iter_output_lines(final_engine_text(text))
-        if is_execution_output_line(line)
+    text, ts_converged = execution_text_and_marker(
+        text, lambda line: is_ts_refinement_banner(line.upper())
     )
     return NebParsedOutput(
         settings=_parse_neb_settings(text),
@@ -134,7 +131,7 @@ def parse_neb_output_text(text: str) -> NebParsedOutput:
             item.strip() for item in _POSSIBLE_INTERMEDIATE_RE.findall(text) if item.strip()
         ),
         neb_converged=bool(_NEB_CONVERGED_RE.search(text)),
-        ts_converged=any(is_ts_refinement_banner(line.upper()) for line in iter_output_lines(text)),
+        ts_converged=ts_converged,
         ts_steps=_parse_ts_refinement_steps(text),
     )
 
@@ -166,12 +163,31 @@ def _neb_frequencies(
     return latest_frequency_analysis(attempts)
 
 
+def _final_refinement_energy(state: Mapping[str, Any]) -> float | None:
+    """Use a clean final energy only when that output contains refinement steps."""
+    final_path = final_out_path(state)
+    if final_path is None:
+        return None
+    try:
+        if not _neb_ts_steps(final_path):
+            return None
+        # Diagnostic cycle energies can include an unconverged SCF.
+        return parsed_final_output(final_path)[0].energy_hartree
+    except OSError:
+        return None
+
+
 def collect_neb_report_data(state: Mapping[str, Any], header: ReportHeader) -> NebReportData:
     attempts = attempt_dicts(state)
-    parsed_attempts = [parse_attempt_output(attempt, parse_neb_output) for attempt in attempts]
-    rows = with_details(
-        attempt_report_rows(attempts, "initial NEB-TS"),
-        [_neb_attempt_detail(parsed) for parsed in parsed_attempts],
+    # Summary lookups use the versioned evidence cache and can retry an
+    # output that was temporarily unreadable while building the rows.
+    rows = attempt_report_rows(
+        attempts,
+        "initial NEB-TS",
+        details=(
+            _neb_attempt_detail(parse_attempt_output(attempt, parse_neb_output))
+            for attempt in attempts
+        ),
     )
 
     # Prefer the latest attempt whose output actually contains NEB data (or
@@ -190,19 +206,12 @@ def collect_neb_report_data(state: Mapping[str, Any], header: ReportHeader) -> N
     if progress is not None:
         formula, method, basis_set = progress.formula, progress.method, progress.basis_set
         opt_converged = bool(progress.is_converged)
-        # A diagnostic cycle may include an unconverged SCF. Only a clean
-        # final energy from the same refinement can be a published TS energy.
         if final_energy is None and ts_steps and (parsed.ts_converged or opt_converged):
-            final_path = final_out_path(state)
-            if final_path is not None:
-                try:
-                    if parse_neb_output(final_path).ts_steps:
-                        final_energy = parsed_final_output(final_path)[0].energy_hartree
-                except OSError:
-                    pass
+            final_energy = _final_refinement_energy(state)
 
     analysis, frequency_attempt_index = _neb_frequencies(state, attempts)
 
+    imaginary_count, summaries = summarize_vibrations(analysis)
     return NebReportData(
         header=header,
         formula=formula,
@@ -217,8 +226,8 @@ def collect_neb_report_data(state: Mapping[str, Any], header: ReportHeader) -> N
         ts_converged=parsed.ts_converged or opt_converged,
         ts_steps=ts_steps,
         final_energy=final_energy,
-        imaginary_count=analysis.imaginary_count() if analysis is not None else None,
-        mode_summaries=mode_summaries(analysis, None) if analysis is not None else (),
+        imaginary_count=imaginary_count,
+        mode_summaries=summaries,
         frequency_attempt_index=frequency_attempt_index,
     )
 
@@ -263,7 +272,7 @@ def _parse_ts_refinement_steps(text: str) -> tuple[tuple[int, float], ...]:
 def _parse_neb_settings(text: str) -> tuple[ReportSetting, ...]:
     settings: list[ReportSetting] = []
     in_settings = False
-    for line in text.splitlines():
+    for line in iter_settings_lines(text):
         if _NEB_SETTINGS_HEADER_RE.match(line):
             in_settings = True
             continue
@@ -331,22 +340,15 @@ def _path_plot_x(points: Sequence[NebPathPoint], index: int) -> float:
     if point.image_index is not None:
         return float(point.image_index)
 
-    previous_image = next(
-        (
-            candidate.image_index
-            for candidate in reversed(points[:index])
-            if candidate.image_index is not None
-        ),
-        None,
-    )
-    next_image = next(
-        (
-            candidate.image_index
-            for candidate in points[index + 1 :]
-            if candidate.image_index is not None
-        ),
-        None,
-    )
+    def nearest_image(indices: range) -> int | None:
+        for i in indices:
+            image = points[i].image_index
+            if image is not None:
+                return image
+        return None
+
+    previous_image = nearest_image(range(index - 1, -1, -1))
+    next_image = nearest_image(range(index + 1, len(points)))
     if previous_image is not None and next_image is not None:
         return (previous_image + next_image) / 2
     if previous_image is not None:
@@ -357,10 +359,18 @@ def _path_plot_x(points: Sequence[NebPathPoint], index: int) -> float:
 
 
 def _path_x_ticks(points: Sequence[NebPathPoint]) -> tuple[float, ...]:
-    image_indices = sorted({point.image_index for point in points if point.image_index is not None})
-    if not image_indices:
+    low: int | None = None
+    high: int | None = None
+    for point in points:
+        image = point.image_index
+        if image is None:
+            continue
+        if low is None or image < low:
+            low = image
+        if high is None or image > high:
+            high = image
+    if low is None or high is None:
         return ()
-    low, high = image_indices[0], image_indices[-1]
     step = max(1, (high - low + 9) // 10)
     ticks = list(range(low, high + 1, step))
     if ticks[-1] != high:
@@ -464,15 +474,7 @@ def _neb_metric_cards(data: NebReportData, *, is_primary: bool, irc_present: boo
             )
         )
     if not irc_present and data.imaginary_count is not None:
-        cards.append(
-            metric_card(
-                "Imaginary frequencies",
-                str(data.imaginary_count),
-                f"from attempt {data.frequency_attempt_index}"
-                if data.frequency_attempt_index is not None
-                else "",
-            )
-        )
+        cards.append(attempt_frequency_card(data.imaginary_count, data.frequency_attempt_index))
     if is_primary:
         cards.append(attempts_metric_card(data.attempts, data.header.total_duration_text))
     return "".join(cards)

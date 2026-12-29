@@ -34,9 +34,9 @@ def _paint_field(text: str, width: int, color: str | None) -> str:
 
 
 def _print_service_status(
-    target_user: str, statuses: Sequence[cli_systemd_units.ServiceUnitStatus]
+    target_user: str, statuses: Sequence[cli_systemd_units.ServiceUnitStatus], *, mode: str
 ) -> None:
-    print(f"orca_auto service status for {target_user} ({_selected_service_mode(statuses)}):")
+    print(f"orca_auto service status for {target_user} ({mode}):")
     print(terminal.paint(f"{'Name':<10} {'Active':<14} Unit", terminal.BOLD))
     for status in statuses:
         active = _paint_field(status.active, 14, _service_active_color(status.active))
@@ -46,13 +46,12 @@ def _print_service_status(
 def _service_status_payload(
     target_user: str,
     statuses: Sequence[cli_systemd_units.ServiceUnitStatus],
-    staleness: dict[str, Any] | None = None,
+    health: _ServiceHealth,
+    staleness: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    mode = _selected_service_mode(statuses)
-    required_labels = _required_service_labels(mode)
     return {
         "target_user": target_user,
-        "mode": mode,
+        "mode": health.mode,
         "worker_staleness": staleness,
         "services": [
             {
@@ -60,14 +59,22 @@ def _service_status_payload(
                 "unit": status.unit,
                 "active": status.active,
                 "enabled": status.enabled,
-                "required": status.label in required_labels,
+                "required": status.label in health.required_labels,
             }
             for status in statuses
         ],
     }
 
 
-def _selected_service_mode(statuses: Sequence[cli_systemd_units.ServiceUnitStatus]) -> str:
+@dataclass(frozen=True)
+class _ServiceHealth:
+    mode: str
+    required_labels: frozenset[str]
+    active: bool
+
+
+def _service_health(statuses: Sequence[cli_systemd_units.ServiceUnitStatus]) -> _ServiceHealth:
+    """Choose the mode once for the command's output and exit status."""
     by_label = {status.label: status for status in statuses}
     runtime = by_label.get("runtime")
 
@@ -75,24 +82,15 @@ def _selected_service_mode(statuses: Sequence[cli_systemd_units.ServiceUnitStatu
         status = by_label.get(label)
         return None if status is None else status.enabled
 
-    return cli_systemd_units.select_service_mode(
+    mode = cli_systemd_units.select_service_mode(
         enabled_state=enabled_state,
         runtime_active=lambda: runtime is not None and runtime.active == "active",
     )
-
-
-def _required_service_labels(mode: str) -> frozenset[str]:
+    required = {"engines", "worker"}
     if mode == "full":
-        return frozenset({"runtime", "engines", "worker"})
-    return frozenset({"engines", "worker"})
-
-
-def _required_services_active(statuses: Sequence[cli_systemd_units.ServiceUnitStatus]) -> bool:
-    required_labels = _required_service_labels(_selected_service_mode(statuses))
-    by_label = {status.label: status for status in statuses}
-    return all(
-        label in by_label and by_label[label].active == "active" for label in required_labels
-    )
+        required.add("runtime")
+    active = all(label in by_label and by_label[label].active == "active" for label in required)
+    return _ServiceHealth(mode, frozenset(required), active)
 
 
 @dataclass(frozen=True)
@@ -130,21 +128,21 @@ def cmd_service_status(args: argparse.Namespace, *, deps: ServiceStatusDeps | No
     staleness, failures = (
         deps.collect_worker_staleness or cli_systemd_freshness.collect_worker_staleness
     )(statuses, run=deps.run or subprocess.run)
-    payload = _service_status_payload(target_user, statuses, staleness)
-    services_ok = _required_services_active(statuses)
-    staleness_ok = not failures
+    health = _service_health(statuses)
+    ok = health.active and not failures
     if json_output:
         # ``ok`` mirrors the exit code: a stale or unreadable worker fails the
         # status just as an inactive required unit does.
-        if not services_ok:
+        payload = _service_status_payload(target_user, statuses, health, staleness)
+        if not health.active:
             error = "required services are not active"
-        elif not staleness_ok:
+        elif failures:
             error = "a worker runs stale code or could not be judged"
         else:
             error = None
-        emit_json(payload, ok=services_ok and staleness_ok, error=error)
+        emit_json(payload, ok=ok, error=error)
     else:
-        _print_service_status(target_user, statuses)
+        _print_service_status(target_user, statuses, mode=health.mode)
         for entry in (staleness or {}).get("workers", []):
             if entry.get("runtime_build_id"):
                 print(
@@ -152,7 +150,7 @@ def cmd_service_status(args: argparse.Namespace, *, deps: ServiceStatusDeps | No
                 )
     for failure in failures:
         emit_error(failure, hint="restart the workers in an idle window: orca_auto service restart")
-    return 0 if services_ok and staleness_ok else 1
+    return 0 if ok else 1
 
 
 __all__ = ["ServiceStatusDeps", "cmd_service_status"]

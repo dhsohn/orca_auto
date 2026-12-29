@@ -17,8 +17,16 @@ from orca_auto.orca.evidence import (
     parsed_frequency_analysis,
     structure_kind,
 )
+from orca_auto.orca.parser import OrcaResult
+from orca_auto.orca.report.path import IrcPathPoint
 from orca_auto.orca.report.publication import write_si_block
-from orca_auto.orca.report.si import render_si_block_md, si_block_path
+from orca_auto.orca.report.settings import ReportSetting
+from orca_auto.orca.report.si import (
+    IrcSiBlock,
+    render_irc_si_block_md,
+    render_si_block_md,
+    si_block_path,
+)
 from orca_auto.orca.route_rules import route_facts
 from tests.engine_artifact_helpers import report_generation_target
 from tests.orca_output_helpers import frequency_section, si_out_text
@@ -636,3 +644,62 @@ def test_si_block_fails_closed_on_stale_or_partial_final_coordinates(
         write_si_block(reaction_dir, state, generation_target=(generation, identity)).path is None
     )
     assert not si_block_path(generation).exists()
+
+
+@pytest.mark.parametrize("version", ["", "6.0.1"])
+@pytest.mark.parametrize("output", ["", "resumed.out"])
+def test_structure_and_irc_block_formatting(version: str, output: str) -> None:
+    result = OrcaResult(
+        source_path="job.out",
+        method="B3LYP",
+        basis_set="def2-SVP",
+        orca_version=version,
+        coordinates=[("H", 0.0, -1.0, 1.25)],
+    )
+    structure = OrcaStructureEvidence("job", "sp", result, None, None, output)
+    irc = IrcSiBlock("job", "! B3LYP def2-SVP IRC", version, (), (), output)
+    suffix = "        (ORCA 6.0.1)" if version else ""
+    source = "Last output: resumed.out\n" if output else ""
+
+    assert render_si_block_md(structure) == (
+        f"== job ==\n! B3LYP def2-SVP{suffix}\n"
+        "Charge / multiplicity: unavailable\n"
+        f"{source}"
+        "H       0.000000    -1.000000     1.250000\n"
+    )
+    assert render_irc_si_block_md(irc) == (
+        f"== job ==\n! B3LYP def2-SVP IRC{suffix}\n"
+        "IRC validation summary\n"
+        f"{source}"
+        "⚠ IRC endpoints are path endpoints, not fully optimized stationary structures; "
+        "optimize endpoints before publishing endpoint coordinates.\n"
+    )
+
+
+def test_irc_summary_formats_steps_and_trajectory_settings_in_order() -> None:
+    block = IrcSiBlock(
+        name="job",
+        route_line="! IRC",
+        orca_version="",
+        settings=(
+            ReportSetting("Trajectory 1", "a.xyz"),
+            ReportSetting("Iterations", "42"),
+            ReportSetting("Full trajectory", "b.xyz"),
+        ),
+        path_points=(
+            IrcPathPoint("-1", 0, -1, -2.1234567, -1.234, 0.0, 0.0, ""),
+            IrcPathPoint("TS", 1, None, -2.0, 0.5, 0.0, 0.0, "TS"),
+            IrcPathPoint("1", 2, 1, -2.000001, 0.3, 0.0, 0.0, ""),
+        ),
+        last_out_name="irc.out",
+    )
+
+    assert render_irc_si_block_md(block).splitlines()[3:-1] == [
+        "Parsed IRC path points = 3",
+        "TS step = TS; E = -2.000000 Eh; relative ΔE = +0.50 kcal mol⁻¹",
+        "path endpoint 1: step -1; E = -2.123457 Eh; relative ΔE = -1.23 kcal mol⁻¹; from TS = -1.73 kcal mol⁻¹",
+        "path endpoint 2: step 1; E = -2.000001 Eh; relative ΔE = +0.30 kcal mol⁻¹; from TS = -0.20 kcal mol⁻¹",
+        "Trajectory 1: a.xyz",
+        "Full trajectory: b.xyz",
+        "Last output: irc.out",
+    ]

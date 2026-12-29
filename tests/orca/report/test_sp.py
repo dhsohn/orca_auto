@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from orca_auto.orca.evidence import OrcaStructureEvidence
+from orca_auto.orca.parser import OrcaResult
 from orca_auto.orca.report.composer import collect_html_report_parts
 from orca_auto.orca.report.publication import write_job_html_report, write_report_files
-from orca_auto.orca.report.sp import SpReportData
+from orca_auto.orca.report.si import render_si_block_md
+from orca_auto.orca.report.sp import SpReportData, _energy_rows, _metric_cards
 from tests.engine_artifact_helpers import bind_report_generation, report_generation_target
 from tests.orca_output_helpers import sp_out_text
 
@@ -371,3 +375,99 @@ def test_gradient_report_is_not_labeled_energy_only_sp(tmp_path: Path, keyword: 
 def test_commented_gradient_keyword_keeps_sp_report(tmp_path: Path, route: str) -> None:
     state = _job_dir(tmp_path, inp_text=route + "\n", out_text=sp_out_text())
     assert not _sp_data(tmp_path, state).is_engrad
+
+
+@pytest.mark.parametrize(
+    ("temperature", "suffix"),
+    [(None, ""), (0.0, " (0.00 K)"), (350.126, " (350.13 K)")],
+)
+@pytest.mark.parametrize("include_zpe", [False, True])
+def test_html_and_si_share_thermochemistry_order_and_temperature(
+    temperature: float | None, suffix: str, include_zpe: bool
+) -> None:
+    result = OrcaResult(
+        source_path="job.out",
+        energy_hartree=-2.0,
+        energy_ev=-54.4228,
+        energy_kcalmol=-1255.02,
+        thermo_temperature_k=temperature,
+        zpe_correction=0.0 if include_zpe else None,
+        enthalpy=-1.9,
+        gibbs_energy=-1.95,
+        gibbs_correction=0.05,
+    )
+    block = OrcaStructureEvidence("job", "sp", result, None, None)
+    expected = [("E(el)", "-2.000000 Eh", "-54.4228 eV · -1255.02 kcal·mol⁻¹")]
+    if include_zpe:
+        expected.append(("ZPE correction", "0.000000 Eh", ""))
+    expected.extend(
+        [
+            (f"H{suffix}", "-1.900000 Eh", ""),
+            (f"G{suffix}", "-1.950000 Eh", ""),
+            ("G-E(el)", "0.050000 Eh", ""),
+        ]
+    )
+
+    assert _energy_rows(result) == expected
+    # The SI block reserves the ZPE label width even when that measurement is absent.
+    assert render_si_block_md(block).splitlines()[3:] == [
+        f"{label:<14} = {value:>19}" for label, value, _ in expected
+    ]
+
+
+@pytest.mark.parametrize(
+    ("method", "basis", "solvent", "note"),
+    [
+        ("M", "B", "S&", "M/B · S&amp;"),
+        ("M", "", "", "M"),
+        ("", "B", "S", "B · S"),
+        ("", "", "S", "S"),
+        ("", "", "", ""),
+    ],
+)
+def test_sp_final_energy_note(
+    tmp_path: Path, method: str, basis: str, solvent: str, note: str
+) -> None:
+    data = _sp_data(tmp_path, _job_dir(tmp_path, inp_text=_SP_INP, out_text=sp_out_text()))
+    assert data.result is not None
+    result = replace(
+        data.result,
+        method=method,
+        basis_set=basis,
+        solvation=solvent,
+        charge=-1,
+        multiplicity=2,
+        electronic_state_verified=True,
+    )
+    cards = _metric_cards(replace(data, result=result))
+    note_html = f'<div class="metric-note">{note}</div>' if note else ""
+    assert f"-1234.567890 <small>Eh</small></div>{note_html}</div>" in cards
+    assert '<div class="metric-value">-1 / 2</div>' in cards
+
+
+@pytest.mark.parametrize(("status", "unreadable"), [("completed", False), ("failed", True)])
+def test_sp_frequency_fallback_never_supplies_final_result(
+    tmp_path: Path, status: str, unreadable: bool
+) -> None:
+    state = _job_dir(
+        tmp_path, inp_text=_FREQ_INP, out_text=sp_out_text(freq_block=True), status=status
+    )
+    retry = tmp_path / "retry.out"
+    retry.write_text(sp_out_text(freq_block=True).replace("-80.50", "-333.00"), encoding="utf-8")
+    final = tmp_path / "final.out"
+    if unreadable:
+        final.mkdir()
+    state["attempts"].extend(
+        [
+            {"index": 2, "out_path": str(retry)},
+            {"index": 3, "out_path": str(final)},
+        ]
+    )
+    state["final_result"]["last_out_path"] = str(final)
+
+    data = _sp_data(tmp_path, state)
+
+    assert data.result is None
+    assert data.si_block_text is None
+    assert data.frequency_source_note == "from attempt 2, not the final output"
+    assert data.mode_summaries[0].frequency_cm == pytest.approx(-333.0)

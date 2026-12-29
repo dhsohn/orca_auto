@@ -19,23 +19,26 @@ from ..evidence import (
     OrcaEvidenceError,
     collect_structure_evidence,
     final_out_path,
-    parsed_final_output,
 )
-from ..frequencies import FrequencyAnalysis, ModeSummary, mode_summaries
+from ..frequencies import ModeSummary
 from ..parser import OrcaResult
 from ..route_rules import RouteFacts
+from ._thermochemistry import thermochemistry_rows
 from .attempts import (
     AttemptReportRow,
     attempt_chain_section,
     attempt_dicts,
     attempt_report_rows,
     attempts_metric_card,
-    final_or_latest_frequency_evidence,
+    final_result_and_frequencies,
 )
-from .modes import vibrational_summary_section
+from .modes import summarize_vibrations, vibrational_summary_section
 from .render import (
     ReportComponent,
     ReportHeader,
+    calculation_level,
+    charge_multiplicity_text,
+    final_energy_card,
     job_meta_html,
     metric_card,
     status_badges,
@@ -63,20 +66,7 @@ def collect_sp_report_data(
     is_engrad = route.is_engrad
     rows = attempt_report_rows(attempts, "initial EnGrad" if is_engrad else "initial SP")
 
-    out_path = final_out_path(state)
-    result: OrcaResult | None = None
-    analysis: FrequencyAnalysis | None = None
-    if out_path is not None:
-        try:
-            result, analysis = parsed_final_output(out_path)
-        except OSError:
-            result, analysis = None, None
-
-    # Characterize from the final output first so the metric cards agree with
-    # the embedded SI block; fall back to the attempt chain only when the final
-    # output has no frequency section (e.g. a failed run whose earlier attempt
-    # still carries one).
-    frequency = final_or_latest_frequency_evidence(attempts, out_path, analysis)
+    result, frequency = final_result_and_frequencies(attempts, final_out_path(state))
     analysis = frequency.analysis if frequency is not None else None
 
     # The SI block only exists for completed jobs with a parsed energy and
@@ -88,12 +78,13 @@ def collect_sp_report_data(
         block = None
     si_block_text = render_si_block_md(block) if block is not None else None
 
+    imaginary_count, summaries = summarize_vibrations(analysis)
     return SpReportData(
         header=header,
         attempts=rows,
         result=result,
-        imaginary_count=analysis.imaginary_count() if analysis is not None else None,
-        mode_summaries=mode_summaries(analysis, None) if analysis is not None else (),
+        imaginary_count=imaginary_count,
+        mode_summaries=summaries,
         si_block_text=si_block_text,
         is_engrad=is_engrad,
         frequency_source_note=frequency.source_note() if frequency is not None else "",
@@ -107,16 +98,7 @@ def _energy_rows(result: OrcaResult) -> list[tuple[str, str, str]]:
         if result.energy_ev is not None and result.energy_kcalmol is not None:
             sub = f"{result.energy_ev:.4f} eV · {result.energy_kcalmol:.2f} kcal·mol⁻¹"
         rows.append(("E(el)", f"{result.energy_hartree:.6f} Eh", sub))
-    # Same rule as the SI block: no temperature label unless the output
-    # actually stated one.
-    temp = result.thermo_temperature_k
-    temp_label = f" ({temp:.2f} K)" if temp is not None else ""
-    for label, value in (
-        ("ZPE correction", result.zpe_correction),
-        (f"H{temp_label}", result.enthalpy),
-        (f"G{temp_label}", result.gibbs_energy),
-        ("G-E(el)", result.gibbs_correction),
-    ):
+    for label, value in thermochemistry_rows(result):
         if value is not None:
             rows.append((label, f"{value:.6f} Eh", ""))
     return rows
@@ -144,20 +126,11 @@ def _metric_cards(data: SpReportData) -> str:
     cards: list[str] = []
     result = data.result
     if result is not None and result.energy_hartree is not None:
-        level = "/".join(part for part in (result.method, result.basis_set) if part)
-        if result.solvation:
-            level = f"{level} · {result.solvation}" if level else result.solvation
-        cards.append(
-            metric_card("Final energy", f"{result.energy_hartree:.6f} <small>Eh</small>", level)
-        )
+        level = calculation_level(result.method, result.basis_set, solvation=result.solvation)
+        cards.append(final_energy_card(result.energy_hartree, level))
     if result is not None and result.n_atoms:
         note = " · ".join(part for part in (result.formula, f"{result.n_atoms} atoms") if part)
-        electronic_state = (
-            f"{result.charge} / {result.multiplicity}"
-            if result.electronic_state_verified
-            else "unavailable"
-        )
-        cards.append(metric_card("Charge / multiplicity", electronic_state, note))
+        cards.append(metric_card("Charge / multiplicity", charge_multiplicity_text(result), note))
     if data.imaginary_count is not None:
         cards.append(
             metric_card(

@@ -11,6 +11,8 @@ from pathlib import Path
 from secrets import token_hex
 from typing import Any
 
+FileSignature = tuple[int, int, int, int, int]
+
 JSON_LOAD_EXCEPTIONS = (OSError, UnicodeDecodeError, json.JSONDecodeError)
 _TOKEN_COLLISION_RETRY_LIMIT = 32
 
@@ -57,6 +59,15 @@ def timestamped_token_pattern(prefix: str, *, token_bytes: int = 16) -> re.Patte
 
 def resolve_root_path(root: str | Path) -> Path:
     return Path(root).expanduser().resolve()
+
+
+def file_signature(info: os.stat_result) -> FileSignature:
+    """Identify a file version from a caller's stat or lstat observation.
+
+    Size and modification time can survive replacement or a rewrite. Include
+    the device, inode and change time to detect those changes.
+    """
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def open_pinned_readonly(path: str | Path, *, dir_fd: int | None = None) -> int:

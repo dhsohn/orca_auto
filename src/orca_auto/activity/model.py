@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from heapq import nlargest
 from pathlib import Path
 from typing import Any
 
@@ -115,18 +116,29 @@ def listing_from_records(
     limit: int = 0,
 ) -> ActivityListing:
     """Filter, order and page an in-memory catalog exactly once."""
-    catalog = list(records)
-    ordered = sorted(catalog, key=sort_key, reverse=True)
     wanted = {normalize_status(status) for status in statuses} - {""}
-    page = [record for record in ordered if not wanted or normalize_status(record.status) in wanted]
-    if limit > 0:
-        page = page[:limit]
+    matches: list[ActivityRecord] = []
+    blockers: list[dict[str, Any]] = []
+    active_count = 0
+    for record in records:
+        # Both summaries cover the entire catalog in its original queue order.
+        if (blocker := blocker_payload(record)) is not None:
+            blockers.append(blocker)
+        if is_active_simulation(record):
+            active_count += 1
+        if not wanted or normalize_status(record.status) in wanted:
+            matches.append(record)
+
+    # A heap helps for small pages. When the page covers much of the queue,
+    # sorting in place avoids building and sorting a second large collection.
+    if 0 < limit <= len(matches) // 10:
+        matches = nlargest(limit, matches, key=sort_key)
+    else:
+        matches.sort(key=sort_key, reverse=True)
+        if limit > 0:
+            del matches[limit:]
     return ActivityListing(
-        records=tuple(page),
-        blockers=tuple(
-            payload for record in catalog if (payload := blocker_payload(record)) is not None
-        ),
-        active_count=sum(1 for record in ordered if is_active_simulation(record)),
+        records=tuple(matches), blockers=tuple(blockers), active_count=active_count
     )
 
 
@@ -142,6 +154,22 @@ def unique_texts(values: list[str]) -> tuple[str, ...]:
     return tuple(ordered)
 
 
+def resolve_activity_path(path_text: str) -> Path | None:
+    """A stale path or symlink loop must not prevent reading the rest of the queue."""
+    try:
+        return Path(path_text).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return None
+
+
+def directory_key(path_text: str) -> str:
+    """Use the recorded spelling when a directory cannot be resolved."""
+    if not path_text:
+        return ""
+    path = resolve_activity_path(path_text)
+    return str(path) if path is not None else path_text
+
+
 def path_aliases(path_text: str, *, root: Path | None = None) -> tuple[str, ...]:
     """Absolute, relative, and basename aliases of one directory.
 
@@ -152,9 +180,8 @@ def path_aliases(path_text: str, *, root: Path | None = None) -> tuple[str, ...]
 
     if not path_text:
         return ()
-    try:
-        path = Path(path_text).expanduser().resolve()
-    except (OSError, RuntimeError):
+    path = resolve_activity_path(path_text)
+    if path is None:
         return (path_text,)
 
     aliases = [str(path), path.name]

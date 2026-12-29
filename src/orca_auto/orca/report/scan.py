@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from ..frequencies import ModeSummary, mode_summaries
+from ..frequencies import ModeSummary
 from ..parser import KCAL_PER_HARTREE
 from ..relaxed_scan import (
     ScanCoordinateSpec,
@@ -25,9 +25,8 @@ from .attempts import (
     attempts_metric_card,
     latest_frequency_analysis,
     parse_attempt_output,
-    with_details,
 )
-from .modes import vibrational_summary_section
+from .modes import attempt_frequency_card, summarize_vibrations, vibrational_summary_section
 from .render import (
     ChartSeries,
     ReportComponent,
@@ -70,9 +69,10 @@ def collect_scan_report_data(
         tuple(parse_attempt_output(attempt, parse_scan_actual_surface) or ())
         for attempt in attempts
     ]
-    rows = with_details(
-        attempt_report_rows(attempts, "initial relaxed scan"),
-        [str(len(points)) if points else "" for points in surfaces],
+    rows = attempt_report_rows(
+        attempts,
+        "initial relaxed scan",
+        details=(str(len(points)) if points else "" for points in surfaces),
     )
     segments = tuple(
         ScanSegment(attempt_index=row.index, role=row.label, points=points)
@@ -95,6 +95,7 @@ def collect_scan_report_data(
     if scan_spec is not None and scan_spec.kind == "B" and len(scan_spec.atoms) == 2:
         alignment_pair = (scan_spec.atoms[0], scan_spec.atoms[1])
 
+    imaginary_count, summaries = summarize_vibrations(analysis, alignment_pair)
     return ScanReportData(
         header=header,
         scan_spec=scan_spec,
@@ -102,17 +103,16 @@ def collect_scan_report_data(
         segments=segments,
         forward_barrier_kcal=forward_barrier,
         forward_drop_kcal=forward_drop,
-        imaginary_count=analysis.imaginary_count() if analysis is not None else None,
-        mode_summaries=mode_summaries(analysis, alignment_pair) if analysis is not None else (),
+        imaginary_count=imaginary_count,
+        mode_summaries=summaries,
         frequency_attempt_index=frequency_attempt_index,
     )
 
 
 def _profile_chart_svg(data: ScanReportData) -> str:
-    all_energy = [point.energy for segment in data.segments for point in segment.points]
-    if len(all_energy) < 2:
+    if sum(len(segment.points) for segment in data.segments) < 2:
         return ""
-    e_min = min(all_energy)
+    e_min = min(point.energy for segment in data.segments for point in segment.points)
 
     series: list[ChartSeries] = []
     seen_roles: set[str] = set()
@@ -172,15 +172,7 @@ def _metric_cards(data: ScanReportData, *, is_primary: bool, irc_present: bool) 
             )
         )
     if not irc_present and data.imaginary_count is not None:
-        cards.append(
-            metric_card(
-                "Imaginary frequencies",
-                str(data.imaginary_count),
-                f"from attempt {data.frequency_attempt_index}"
-                if data.frequency_attempt_index is not None
-                else "",
-            )
-        )
+        cards.append(attempt_frequency_card(data.imaginary_count, data.frequency_attempt_index))
     if is_primary:
         cards.append(attempts_metric_card(data.attempts, data.header.total_duration_text))
     return "".join(cards)

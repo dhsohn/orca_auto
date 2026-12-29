@@ -99,6 +99,35 @@ def judge_runtime_worker(
     )
 
 
+def _installed_runtime_pin(
+    unit: str,
+    *,
+    run: Callable[..., subprocess.CompletedProcess[Any]],
+) -> tuple[str, Path] | None:
+    """Read the installed build and root, rechecking both after bundle verification."""
+    environment = strict_unit_property(unit, "Environment", run=run)
+    values = environment_values(environment, PROCESS_RUNTIME_BUILD_ENV, unit=unit)
+    if not values:
+        return None
+    if len(values) != 1 or not values[0]:
+        raise ValueError("installed unit runtime build is missing or ambiguous")
+    refuse_environment_overrides(unit, run=run)
+    directory = strict_unit_property(unit, "WorkingDirectory", run=run)
+    root = Path(directory)
+    if not root.is_absolute() or root.resolve(strict=True) != root:
+        raise ValueError("installed unit runtime root must be an absolute resolved path")
+    manifest = verify_runtime_bundle(root)
+    if manifest["build_id"] != values[0]:
+        raise ValueError("installed unit pin differs from its prepared runtime")
+    # Any change to Environment, not only to the pin, voids the reading.
+    if (
+        strict_unit_property(unit, "Environment", run=run) != environment
+        or strict_unit_property(unit, "WorkingDirectory", run=run) != directory
+    ):
+        raise ValueError("installed unit runtime changed during freshness inspection")
+    return values[0], root
+
+
 def judge_installed_runtime(
     verdict: WorkerVerdict,
     *,
@@ -116,28 +145,12 @@ def judge_installed_runtime(
     row = verdict.row
     unit = row["unit"]
     try:
-        environment = strict_unit_property(unit, "Environment", run=run)
-        values = environment_values(environment, PROCESS_RUNTIME_BUILD_ENV, unit=unit)
-        if not values:
+        pin = _installed_runtime_pin(unit, run=run)
+        if pin is None:
             if row.get("runtime_build_id"):
                 raise ValueError("installed unit has no pinned runtime build")
             return verdict
-        if len(values) != 1 or not values[0]:
-            raise ValueError("installed unit runtime build is missing or ambiguous")
-        refuse_environment_overrides(unit, run=run)
-        directory = strict_unit_property(unit, "WorkingDirectory", run=run)
-        root = Path(directory)
-        if not root.is_absolute() or root.resolve(strict=True) != root:
-            raise ValueError("installed unit runtime root must be an absolute resolved path")
-        manifest = verify_runtime_bundle(root)
-        if manifest["build_id"] != values[0]:
-            raise ValueError("installed unit pin differs from its prepared runtime")
-        # Any change to Environment, not only to the pin, voids the reading.
-        if (
-            strict_unit_property(unit, "Environment", run=run) != environment
-            or strict_unit_property(unit, "WorkingDirectory", run=run) != directory
-        ):
-            raise ValueError("installed unit runtime changed during freshness inspection")
+        build_id, root = pin
         detail = process_identity_race_detail(
             unit,
             pid=row["pid"],
@@ -149,16 +162,16 @@ def judge_installed_runtime(
             raise ValueError(detail)
         stale = (
             bool(verdict.stale_explanation)
-            or row.get("runtime_build_id") != values[0]
+            or row.get("runtime_build_id") != build_id
             or row.get("source_root") != str(root)
         )
         return WorkerVerdict(
             "worker",
-            {**row, "expected_runtime_build_id": values[0], "expected_runtime_root": str(root)},
+            {**row, "expected_runtime_build_id": build_id, "expected_runtime_root": str(root)},
             stale_explanation=(
                 f"{unit} (pid {row['pid']}) runs "
                 f"{row.get('runtime_build_id') or row.get('source_root', 'another source')}; "
-                f"installed unit requires runtime {values[0]} in {root}"
+                f"installed unit requires runtime {build_id} in {root}"
                 if stale
                 else ""
             ),

@@ -8,6 +8,7 @@ never write.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -86,28 +87,38 @@ def _sp_job(tmp_path: Path, inp_text: str = _SP_INP) -> dict[str, Any]:
     return state
 
 
-def test_one_publication_reads_the_selected_route_once_for_both_reports(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("failures", [0, 1, 2, 3])
+def test_renderers_share_one_route_read_and_retry_independently_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failures: int
 ) -> None:
     state = _sp_job(tmp_path)
-    calls: dict[str, int] = {"publication": 0, "renderers": 0}
-    real = route_rules.route_facts
+    selected = Path(state["selected_inp"])
+    reads: list[Path] = []
+    original = route_rules.input_file_lines
 
-    def counted(name: str) -> Any:
-        def read(*args: Any, **kwargs: Any) -> Any:
-            calls[name] += 1
-            return real(*args, **kwargs)
+    def read(path: Path) -> Any:
+        reads.append(path)
+        if len(reads) <= failures:
+            raise OSError("unavailable route")
+        return original(path)
 
-        return read
-
-    monkeypatch.setattr(publication, "route_facts", counted("publication"))
-    monkeypatch.setattr(composer, "route_facts", counted("renderers"))
-    monkeypatch.setattr(si, "route_facts", counted("renderers"))
-
+    monkeypatch.setattr(route_rules, "input_file_lines", read)
     reports = write_report_files(tmp_path, state)
 
-    assert {"report_html", "si_block", "report_json"} <= set(reports)
-    assert calls == {"publication": 1, "renderers": 0}
+    assert reads == [selected] * (3 if failures else 1)
+    assert ("report_html" in reports) == (failures < 2)
+    assert ("si_block" in reports) == (failures < 3)
+    document = json.loads(Path(reports["report_json"]).read_text(encoding="utf-8"))
+    results = document["payload"]["data"]["results"]
+    if failures < 2:
+        assert "report_generation" not in results
+    else:
+        assert results["report_generation"] == {
+            "human-report": REPORT_GENERATION_FAILED,
+            "supporting-information": REPORT_GENERATION_FAILED
+            if failures == 3
+            else REPORT_PRODUCED,
+        }
 
 
 def test_the_renderers_return_text_and_never_write(tmp_path: Path) -> None:
@@ -149,16 +160,16 @@ def test_report_removal_never_touches_a_directory_that_replaced_the_generation(
     # refuse the replacement exactly as writing them would.
     state = _sp_job(tmp_path, _MD_INP)
     generation = _generation(state)
-    real_route = publication._selected_route
+    real_route = publication.selected_route
 
-    def replace_generation(current: Any) -> Any:
+    def replace_generation(current: Any, **kwargs: Any) -> Any:
         generation.rename(generation.with_name(generation.name + ".moved"))
         generation.mkdir()
         (generation / "job_report.html").write_text("other", encoding="utf-8")
         (generation / "si_block.md").write_text("other", encoding="utf-8")
-        return real_route(current)
+        return real_route(current, **kwargs)
 
-    monkeypatch.setattr(publication, "_selected_route", replace_generation)
+    monkeypatch.setattr(publication, "selected_route", replace_generation)
 
     with pytest.raises(ValueError, match="parent directory identity changed"):
         write_report_files(tmp_path, state)
@@ -189,3 +200,54 @@ def test_an_existing_machine_json_that_is_not_an_object_blocks_publication(
 
     for name, text in files.items():
         assert (generation / name).read_text(encoding="utf-8") == text, name
+
+
+def test_optional_reports_share_evidence_and_finish_before_machine_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = _sp_job(tmp_path)
+    calls: list[str] = []
+    targets: list[publication.GenerationTarget] = []
+    routes: list[route_rules.RouteFacts] = []
+
+    def record(name: str) -> Any:
+        writer = getattr(publication, name)
+
+        def write(root: Path, payload: dict[str, Any], **kwargs: Any) -> Any:
+            calls.append(name)
+            assert root == tmp_path
+            targets.append(kwargs["generation_target"])
+            if name == "write_report_json":
+                assert [report.artifact_id for report in kwargs["reports"]] == [
+                    "human-report",
+                    "supporting-information",
+                ]
+            else:
+                assert payload is state
+                routes.append(kwargs["route"])
+            return writer(root, payload, **kwargs)
+
+        return write
+
+    writers = ["write_job_html_report", "write_si_block", "write_report_json"]
+    for name in writers:
+        monkeypatch.setattr(publication, name, record(name))
+
+    write_report_files(tmp_path, state)
+
+    assert calls == writers
+    assert targets[0] == targets[1] == targets[2]
+    assert routes[0] is not None and routes[0] is routes[1]
+
+
+@pytest.mark.parametrize("selected", [None, "", "   "])
+@pytest.mark.parametrize("supply_route", [False, True])
+def test_reports_require_selected_input_even_with_shared_route(
+    tmp_path: Path, selected: str | None, supply_route: bool
+) -> None:
+    state = _sp_job(tmp_path)
+    route = route_rules.route_facts(Path(state["selected_inp"])) if supply_route else None
+    state["selected_inp"] = selected
+
+    assert composer.compose_job_report_html(tmp_path, state, route) is None
+    assert si.render_si_block(tmp_path, state, route) is None

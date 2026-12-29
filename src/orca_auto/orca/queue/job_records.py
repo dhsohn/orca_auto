@@ -10,9 +10,9 @@ through the rebuild's decoded state-to-index conversion.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 from orca_auto.core.config.schema import positive_int_mapping
+from orca_auto.core.queue.types import QueueEntry
 from orca_auto.core.statuses import TERMINAL_STATUSES, normalize_status
 
 from ..config import AppConfig
@@ -23,12 +23,12 @@ from ..job_locations import (
     upsert_job_record,
 )
 from ..state_reading import payload_matches_expected_job_id
-from .entries import queue_entry_metadata, queue_entry_reaction_dir
+from .entries import queue_entry_reaction_dir
 
 
 def upsert_row_job_record(
     cfg: AppConfig,
-    entry: Any,
+    entry: QueueEntry,
     status: str,
     *,
     require_task_id: bool,
@@ -99,9 +99,9 @@ def upsert_terminal_job_record(
 
 def tracking_metadata_from_queue_entry(
     cfg: AppConfig,
-    entry: Any,
+    entry: QueueEntry,
 ) -> tuple[str, str, str, dict[str, int], dict[str, int]]:
-    metadata = queue_entry_metadata(entry)
+    metadata = entry.metadata
     selected_inp = str(metadata.get("selected_inp") or "").strip()
     selected_xyz = str(metadata.get("selected_input_xyz") or "").strip()
     selected_input = str(

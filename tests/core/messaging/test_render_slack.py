@@ -401,6 +401,19 @@ def test_author_suffix_exact_fit_does_not_false_mark() -> None:
     assert not plain.endswith("…")
 
 
+@pytest.mark.parametrize(("extra", "expected"), [(False, "65"), (True, "65…")])
+def test_last_allowed_leaf_marks_only_omitted_content(extra: bool, expected: str) -> None:
+    # Two title leaves and 66 rows of separator, label, and value fill 200 leaves.
+    rows = group(*(field_row("L", code(str(index)), raw("")) for index in range(66)))
+    tail = group(field_row("Extra", text("later"))) if extra else group()
+    message = Message(title="E", groups=(group(), rows, group(), tail))
+
+    leaves = _section_leaves(render_slack_blocks(message))
+
+    assert len(leaves) == 200
+    assert leaves[-1] == {"type": "text", "text": expected, "style": {"code": True}}
+
+
 def test_two_hundredth_leaf_marks_following_rows() -> None:
     message = Message(
         title="E",

@@ -442,6 +442,7 @@ def test_a_lost_claim_validates_the_next_candidate_before_claiming_it(
     real_repair_all = repair.repair_queue_publications
     full_repair_done: list[bool] = []
     events: list[str] = []
+    claim_tokens: list[object] = []
     real_claim = queue_worker_mod.roots.claim_entry
 
     def repair_all(cfg: Any) -> Any:
@@ -455,6 +456,8 @@ def test_a_lost_claim_validates_the_next_candidate_before_claiming_it(
         return real_check(cfg, root, entry)
 
     def claim(cfg: Any, entry: QueueEntry) -> Any:
+        [slot] = _slots(queue_root)
+        claim_tokens.append(slot["token"])
         events.append(f"claim:{entry.queue_id}")
         if entry.queue_id == first.queue_id:
             cancel(queue_root, first.queue_id)
@@ -472,6 +475,8 @@ def test_a_lost_claim_validates_the_next_candidate_before_claiming_it(
         f"check:{second.queue_id}",
         f"claim:{second.queue_id}",
     ]
+    [active] = _slots(queue_root)
+    assert claim_tokens == [active["token"], active["token"]]
     assert [started.entry.queue_id for started in child_starter.started] == [second.queue_id]
 
 
@@ -542,6 +547,15 @@ def test_admission_pass_releases_the_slot_when_the_claim_fails(
     worker = make_worker(start=child_starter, sleep=lambda _seconds: None)
     entry = _enqueue_ready(queue_root, "mol_A")
 
+    released: list[str] = []
+    release = worker._release_admission_slot
+
+    def record_release(token: str) -> bool:
+        released.append(token)
+        return release(token)
+
+    monkeypatch.setattr(worker, "_release_admission_slot", record_release)
+
     def failed_claim(*_args: Any, **_kwargs: Any) -> None:
         if claim == "raises":
             raise QueueLockTimeoutError("queue lock held past its deadline")
@@ -556,6 +570,7 @@ def test_admission_pass_releases_the_slot_when_the_claim_fails(
         _admission_pass(worker)
 
     assert queue_statuses(queue_root) == {entry.queue_id: QueueStatus.PENDING}
+    assert len(released) == 1
     assert _slots(queue_root) == []
     assert child_starter.started == []
 

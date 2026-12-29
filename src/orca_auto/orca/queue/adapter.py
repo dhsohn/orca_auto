@@ -34,9 +34,8 @@ from .entries import (
     same_generation,
 )
 from .terminal_marker import (
-    TerminalReplayMarkerKind,
+    has_pending_terminal_replay,
     terminal_replay_is_fence_only,
-    terminal_replay_marker_kind,
     terminal_replay_metadata_update_fn,
 )
 
@@ -72,18 +71,10 @@ def worker_log_path(allowed_root: Path, queue_id: str) -> Path:
     return Path(allowed_root).expanduser().resolve() / "logs" / f"{queue_id}.log"
 
 
-def _has_pending_terminal_replay(entry: QueueEntry) -> bool:
-    # Unsupported future versions and malformed markers remain a conservative
-    # clear/force barrier.  The worker admits only VALID markers and logs the
-    # others as repair-blocked, so an older process cannot erase newer pending
-    # side effects merely because it cannot decode their evidence.
-    return terminal_replay_marker_kind(entry) is not TerminalReplayMarkerKind.ABSENT
-
-
 def _administrative_terminal_metadata_update_fn(
     current: QueueEntry,
 ) -> Mapping[str, Any]:
-    if terminal_replay_marker_kind(current) is not TerminalReplayMarkerKind.ABSENT:
+    if has_pending_terminal_replay(current):
         raise ValueError(
             "an administrative terminal fence cannot replace pending side-effect replay"
         )
@@ -118,7 +109,7 @@ def _reject_duplicate_reaction_dir(
         if (
             queue_entry_reaction_dir(existing) == entry_key
             and existing.status.value in TERMINAL_STATUSES
-            and (_has_pending_terminal_replay(existing) or terminal_replay_is_fence_only(existing))
+            and (has_pending_terminal_replay(existing) or terminal_replay_is_fence_only(existing))
         ):
             # A terminal queue mark is only the first half of publication.  Until
             # its durable replay marker is cleared, the parent still owns this
@@ -217,6 +208,16 @@ def _same_orca_generation(
     )
 
 
+def _generation_filter(
+    expected_entry: QueueEntry | None,
+    expected_task_id: str | None = None,
+) -> Callable[[QueueEntry], bool]:
+    """Check the row supplied by the store, including on each cancellation poll."""
+    return lambda current: _same_orca_generation(
+        current, expected_entry=expected_entry, expected_task_id=expected_task_id
+    )
+
+
 def dequeue_entry_if_pending(
     allowed_root: Path,
     queue_id: str,
@@ -227,9 +228,7 @@ def dequeue_entry_if_pending(
     entry = _queue_store.dequeue_entry_if_pending(
         allowed_root,
         queue_id,
-        accept_entry_fn=lambda current: _same_orca_generation(
-            current, expected_entry=expected_entry
-        ),
+        accept_entry_fn=_generation_filter(expected_entry),
     )
     if entry is None:
         return None
@@ -264,9 +263,7 @@ def mark_completed(
                 error="",
                 metadata_update=merged_metadata,
             ),
-            accept_entry_fn=lambda current: _same_orca_generation(
-                current, expected_entry=expected_entry, expected_task_id=expected_task_id
-            ),
+            accept_entry_fn=_generation_filter(expected_entry, expected_task_id),
         )
         is not None
     )
@@ -363,6 +360,15 @@ def mark_cancelled(
     )
 
 
+# Pending cancellation and cancellation during requeue both pass an already
+# cancelled row. Only the callback is shared; it reads each row's state on use.
+_CANCELLED_CANDIDATE_REPLAY = terminal_replay_metadata_update_fn(
+    status=QueueStatus.CANCELLED,
+    error="cancel_requested",
+    allow_terminal_candidate=True,
+)
+
+
 def requeue_running_entry(
     allowed_root: Path,
     queue_id: str,
@@ -389,14 +395,8 @@ def requeue_running_entry(
                 if admission_deferral_reason is not None
                 else None
             ),
-            cancel_metadata_update_fn=terminal_replay_metadata_update_fn(
-                status=QueueStatus.CANCELLED,
-                error="cancel_requested",
-                allow_terminal_candidate=True,
-            ),
-            accept_entry_fn=lambda current: _same_orca_generation(
-                current, expected_entry=expected_entry, expected_task_id=expected_task_id
-            ),
+            cancel_metadata_update_fn=_CANCELLED_CANDIDATE_REPLAY,
+            accept_entry_fn=_generation_filter(expected_entry, expected_task_id),
         )
         is not None
     )
@@ -412,14 +412,8 @@ def cancel(
     entry = _queue_transitions.request_cancel(
         allowed_root,
         queue_id,
-        pending_metadata_update_fn=terminal_replay_metadata_update_fn(
-            status=QueueStatus.CANCELLED,
-            error="cancel_requested",
-            allow_terminal_candidate=True,
-        ),
-        accept_entry_fn=lambda current: _same_orca_generation(
-            current, expected_entry=expected_entry
-        ),
+        pending_metadata_update_fn=_CANCELLED_CANDIDATE_REPLAY,
+        accept_entry_fn=_generation_filter(expected_entry),
     )
     if entry is None:
         logger.debug("Cannot cancel missing or terminal entry: %s", queue_id)
@@ -436,18 +430,20 @@ def list_queue(
     status_filter: str | None = None,
 ) -> list[QueueEntry]:
     """List queue entries, optionally filtered by status."""
-    entries = [
-        entry for entry in _queue_store.list_queue(allowed_root) if is_orca_queue_entry(entry)
+    status = normalize_text(status_filter).lower() if status_filter else None
+    return [
+        entry
+        for entry in _queue_store.list_queue(allowed_root)
+        if (status is None or entry.status.value == status) and is_orca_queue_entry(entry)
     ]
-    if status_filter:
-        normalized_filter = normalize_text(status_filter).lower()
-        entries = [e for e in entries if e.status.value == normalized_filter]
-    return entries
 
 
 def get_entry_by_id(allowed_root: Path, queue_id: str) -> QueueEntry | None:
-    """Return one queue entry without changing its state."""
-    return next((entry for entry in list_queue(allowed_root) if entry.queue_id == queue_id), None)
+    """Validate the entire queue, then check ORCA ownership only for the requested id."""
+    for entry in _queue_store.list_queue(allowed_root):
+        if entry.queue_id == queue_id:
+            return entry if is_orca_queue_entry(entry) else None
+    return None
 
 
 def get_active_entry_for_reaction_dir(allowed_root: Path, reaction_dir: str) -> QueueEntry | None:
@@ -461,7 +457,7 @@ def cancellation_probe(allowed_root: Path, entry: QueueEntry) -> Callable[[], bo
     return _queue_store.QueueCancellationProbe(
         allowed_root,
         entry.queue_id,
-        accept_entry_fn=lambda current: _same_orca_generation(current, expected_entry=entry),
+        accept_entry_fn=_generation_filter(entry),
     )
 
 
@@ -490,9 +486,7 @@ def get_cancel_requested(
         allowed_root,
         queue_id,
         lock_timeout_seconds=lock_timeout_seconds,
-        accept_entry_fn=lambda current: _same_orca_generation(
-            current, expected_entry=expected_entry, expected_task_id=expected_task_id
-        ),
+        accept_entry_fn=_generation_filter(expected_entry, expected_task_id),
     )
 
 
@@ -558,9 +552,7 @@ def update_terminal(
         status=QueueStatus(target_status),
         error=error,
         metadata_update={"run_id": run_id} if run_id is not None else None,
-        accept_entry_fn=lambda current: _same_orca_generation(
-            current, expected_entry=expected_entry, expected_task_id=expected_task_id
-        ),
+        accept_entry_fn=_generation_filter(expected_entry, expected_task_id),
     )
     if updated is None:
         return False

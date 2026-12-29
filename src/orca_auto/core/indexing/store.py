@@ -51,7 +51,7 @@ def _normalize_resource_payload(raw: Any) -> dict[str, int]:
         normalized_key = str(key).strip()
         if not normalized_key:
             continue
-        normalized[normalized_key] = safe_int(value, default=0) if value is not None else 0
+        normalized[normalized_key] = safe_int(value, default=0)
     return normalized
 
 
@@ -99,8 +99,11 @@ def _resolve_candidate_path(path_text: str) -> Path | None:
     raw = normalize_index_text(path_text)
     if not raw:
         return None
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        return None
     try:
-        return Path(raw).expanduser().resolve()
+        return path.resolve()
     except OSError:
         return None
 
@@ -126,10 +129,7 @@ def _absolute_record_paths(record: JobLocationRecord) -> list[Path]:
         record.selected_input_xyz,
         record.latest_known_path,
     ):
-        raw = normalize_index_text(value)
-        if not raw or not Path(raw).expanduser().is_absolute():
-            continue
-        candidate = _resolve_candidate_path(raw)
+        candidate = _resolve_candidate_path(value)
         if candidate is not None and candidate not in paths:
             paths.append(candidate)
     return paths
@@ -191,18 +191,8 @@ def get_job_location(root: str | Path, job_id: str) -> JobLocationRecord | None:
 
 
 def _normalized_record(record: JobLocationRecord) -> JobLocationRecord:
-    return JobLocationRecord(
-        job_id=normalize_index_text(record.job_id),
-        app_name=normalize_index_text(record.app_name),
-        job_type=normalize_index_text(record.job_type),
-        status=normalize_index_text(record.status),
-        original_run_dir=normalize_index_text(record.original_run_dir),
-        molecule_key=normalize_index_text(record.molecule_key),
-        selected_input_xyz=normalize_index_text(record.selected_input_xyz),
-        latest_known_path=normalize_index_text(record.latest_known_path),
-        resource_request=_normalize_resource_payload(record.resource_request),
-        resource_actual=_normalize_resource_payload(record.resource_actual),
-    )
+    # Apply the same field rules to proposed rows and rows read from disk.
+    return _record_from_dict(vars(record))
 
 
 @dataclass(frozen=True)

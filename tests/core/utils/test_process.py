@@ -4,6 +4,7 @@ import errno
 import json
 import os
 import signal
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -11,22 +12,39 @@ import pytest
 from orca_auto.core.utils import process as process_utils
 
 
-def test_is_process_alive_handles_absent_permission_and_unknown_errors(
+@pytest.mark.parametrize(
+    ("name", "probe"),
+    [("kill", process_utils.is_process_alive), ("killpg", process_utils.process_group_exists)],
+)
+@pytest.mark.parametrize(
+    ("failure", "exists"),
+    [
+        (None, True),
+        (ProcessLookupError(), False),
+        (PermissionError(), True),
+        (OSError(errno.EBUSY, "busy"), True),
+    ],
+)
+def test_signal_zero_probes(
     monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    probe: Callable[[int], bool],
+    failure: OSError | None,
+    exists: bool,
 ) -> None:
+    def send(target: int, sig: int) -> None:
+        assert (target, sig) == (123, 0)
+        if failure is not None:
+            raise failure
+
+    monkeypatch.setattr(os, name, send)
+    assert probe(123) is exists
+
+
+def test_is_process_alive_rejects_nonpositive_pids(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os, "kill", lambda *_: pytest.fail("unexpected group signal"))
     assert not process_utils.is_process_alive(0)
-    monkeypatch.setattr(
-        os, "kill", lambda _pid, _signal: (_ for _ in ()).throw(ProcessLookupError())
-    )
-    assert not process_utils.is_process_alive(123)
-    monkeypatch.setattr(os, "kill", lambda _pid, _signal: (_ for _ in ()).throw(PermissionError()))
-    assert process_utils.is_process_alive(123)
-    monkeypatch.setattr(
-        os,
-        "kill",
-        lambda _pid, _signal: (_ for _ in ()).throw(OSError(errno.EBUSY, "busy")),
-    )
-    assert process_utils.is_process_alive(123)
+    assert not process_utils.is_process_alive(-1)
 
 
 def _proc_stat_text(start_ticks: str) -> str:

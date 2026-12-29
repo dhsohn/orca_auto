@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -80,6 +81,31 @@ def should_exclude_from_production_runs_scan(
         return True
 
 
+def _iter_job_artifacts(directory: Path, filename: str) -> Iterator[Path]:
+    # Keep pathlib's pattern semantics for callers using a glob. Production
+    # scans request a literal filename and can prune before descending.
+    if any(char in filename for char in "*?["):
+        yield from directory.rglob(filename)
+        return
+    # Keep rglob's discovery order for runs with equal start times. Python
+    # 3.12+ checks sibling directories before descending into their children.
+    if sys.version_info >= (3, 12):
+        yield from directory.glob(filename)
+        for parent, subdirs, _ in directory.walk():
+            subdirs[:] = [name for name in subdirs if not is_visible_generation_name(name)]
+            for name in subdirs:
+                yield from (parent / name).glob(filename)
+            if sys.version_info >= (3, 13):
+                # The glob stack now visits the last sibling's children first.
+                subdirs.reverse()
+        return
+
+    for parent, subdirs, files in os.walk(directory, topdown=True, followlinks=False):
+        subdirs[:] = [name for name in subdirs if not is_visible_generation_name(name)]
+        if filename in files or filename in subdirs:
+            yield Path(parent) / filename
+
+
 def iter_production_runs_artifacts(
     runs_root: str | Path,
     filename: str,
@@ -109,9 +135,9 @@ def iter_production_runs_artifacts(
 
     for child in children:
         try:
-            if child.is_symlink() or not child.is_dir():
+            if is_visible_generation_name(child.name) or child.is_symlink() or not child.is_dir():
                 continue
-            for artifact in child.rglob(filename):
+            for artifact in _iter_job_artifacts(child, filename):
                 if should_exclude_from_production_runs_scan(artifact, root):
                     continue
                 yield artifact

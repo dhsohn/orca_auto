@@ -14,7 +14,7 @@ from orca_auto.core.queue.publication import (
     QUEUE_RECORD_SYNC_COMPLETE,
     QUEUE_RECORD_SYNC_KEY,
 )
-from orca_auto.core.queue.types import QueueEntry
+from orca_auto.core.queue.types import QueueEntry, QueueStatus
 from orca_auto.orca.config import AppConfig
 from orca_auto.orca.queue import roots
 from tests.conftest import make_app_cfg
@@ -52,6 +52,22 @@ def test_listing_holds_only_orca_rows(tmp_path: Path) -> None:
     queue_persistence.save_entries(tmp_path, [_internal_entry("other", "foreign"), own_entry])
 
     assert roots.list_orca_rows(_cfg(tmp_path)) == [own_entry]
+
+
+def test_pending_preview_keeps_running_and_terminal_rows_visible_to_recovery(
+    tmp_path: Path,
+) -> None:
+    cfg = _cfg(tmp_path)
+    running = replace(_internal_entry("orca", "active"), status=QueueStatus.RUNNING)
+    failed = replace(_internal_entry("orca", "failed"), status=QueueStatus.FAILED)
+    pending = _internal_entry("orca", "pending")
+    queue_persistence.save_entries(
+        tmp_path, [running, failed, _internal_entry("other", "foreign"), pending]
+    )
+
+    assert roots.list_orca_rows(cfg, status_filter="pending") == [pending]
+    assert roots.peek_next_entry(cfg) == pending
+    assert roots.list_orca_rows(cfg) == [running, failed, pending]
 
 
 def test_peek_preserves_selection_without_dequeuing(

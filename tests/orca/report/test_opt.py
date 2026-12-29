@@ -347,3 +347,20 @@ def _imaginary_note_for(data: Any) -> str:
     from orca_auto.orca.report.opt import _imaginary_note
 
     return _imaginary_note(data)
+
+
+def test_opt_keeps_earlier_frequencies_without_reusing_energy(tmp_path: Path) -> None:
+    write_opt_inp(tmp_path / "rxn.inp", "! Opt Freq B3LYP def2-SVP")
+    first = tmp_path / "rxn.out"
+    write_opt_out(first, freq_block=FREQ_TS_BLOCK)
+    state = completed_opt_state(tmp_path, first, reason="completed")
+    missing = tmp_path / "missing.out"
+    state["attempts"].append({"index": 2, "out_path": str(missing)})
+    state["final_result"]["last_out_path"] = str(missing)
+
+    data = _opt_data(tmp_path, state)
+
+    assert data.final_energy is None
+    assert data.imaginary_count == 1
+    assert data.frequency_attempt_index == 1
+    assert data.frequency_from_earlier_attempt

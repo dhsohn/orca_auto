@@ -43,8 +43,9 @@ from ..machine_observation import (
     machine_lifecycle,
     report_json_path,
 )
-from ..route_rules import RouteFacts, route_facts
+from ..route_rules import RouteFacts
 from ..state import normalized_payload_from_state, retired_generation, write_generation_bytes
+from ._route import selected_route
 from .composer import compose_job_report_html
 from .si import render_si_block, si_block_path
 
@@ -72,16 +73,6 @@ class PublicationEvidence:
     report_payload: dict[str, Any]
     generation_target: GenerationTarget
     route: RouteFacts | None
-
-
-def _selected_route(state: Mapping[str, Any]) -> RouteFacts | None:
-    selected_raw = str(state.get("selected_inp") or "").strip()
-    if not selected_raw:
-        return None
-    try:
-        return route_facts(Path(selected_raw))
-    except Exception:  # noqa: BLE001 -- each renderer re-reads and records its own failure
-        return None
 
 
 def _publish_optional_report(
@@ -202,6 +193,28 @@ def _published_observation(generation_dir: Path) -> tuple[str, dict[str, Any]] |
     return existing_text, existing
 
 
+def _prepare_execution_provenance(
+    generation_target: GenerationTarget,
+    expected: bytes,
+    *,
+    terminal_published: bool,
+) -> None:
+    """Write provenance before its receipt is built, or verify the pinned bytes."""
+    generation_dir, _ = generation_target
+    path = generation_dir / EXECUTION_PROVENANCE_FILE
+    if not terminal_published:
+        write_generation_bytes(generation_target, path, expected)
+        return
+    existing = read_confined_text(
+        generation_dir,
+        path,
+        label="ORCA execution provenance",
+        max_bytes=MAX_RUN_ARTIFACT_JSON_BYTES,
+    )
+    if existing.encode("utf-8") != expected:
+        raise RuntimeError(f"terminal execution provenance is immutable: {path}")
+
+
 def write_report_json(
     reaction_dir: Path,
     report_payload: dict[str, Any],
@@ -214,40 +227,31 @@ def write_report_json(
 
     ``reports`` are this publication's optional report results. A terminal
     observation is written once; writing different bytes over it raises.
-    ``before_write`` runs after the observation is built and before it is
-    written; when it raises, nothing is written.
+    ``before_write`` runs after provenance is prepared and the observation
+    is built. If it raises, provenance remains and machine.json is unchanged.
     """
-    payload = report_payload
     if generation_target is None:
         generation_target = _state_reading.verified_generation_artifact_target(
-            reaction_dir, payload
+            reaction_dir, report_payload
         )
     if generation_target is None:
         logger.warning(
             "report JSON not published: no verified execution generation for %s", reaction_dir
         )
         return None
-    existing_terminal = _published_terminal_observation(generation_target[0])
-    provenance = _dict(_dict(payload.get("engine_payload")).get("execution_provenance"))
+    generation_dir, _ = generation_target
+    existing_terminal = _published_terminal_observation(generation_dir)
+    provenance = _dict(_dict(report_payload.get("engine_payload")).get("execution_provenance"))
     if provenance.get("source_inputs"):
-        provenance_path = generation_target[0] / EXECUTION_PROVENANCE_FILE
-        provenance_bytes = machine_json_bytes(provenance)
-        if existing_terminal is None:
-            write_generation_bytes(generation_target, provenance_path, provenance_bytes)
-        elif (
-            read_confined_text(
-                generation_target[0],
-                provenance_path,
-                label="ORCA execution provenance",
-                max_bytes=MAX_RUN_ARTIFACT_JSON_BYTES,
-            ).encode("utf-8")
-            != provenance_bytes
-        ):
-            raise RuntimeError(f"terminal execution provenance is immutable: {provenance_path}")
-    observation = build_machine_observation(generation_target[0], payload, reports=reports)
+        _prepare_execution_provenance(
+            generation_target,
+            machine_json_bytes(provenance),
+            terminal_published=existing_terminal is not None,
+        )
+    observation = build_machine_observation(generation_dir, report_payload, reports=reports)
     if before_write is not None:
         before_write()
-    path = report_json_path(generation_target[0])
+    path = report_json_path(generation_dir)
     observation_bytes = machine_json_bytes(observation)
     if existing_terminal is not None:
         existing_text, _ = existing_terminal
@@ -338,25 +342,20 @@ def write_report_files(reaction_dir: Path, state: Mapping[str, Any]) -> dict[str
         state=state,
         report_payload=report_payload,
         generation_target=generation_target,
-        route=_selected_route(state),
+        route=selected_route(state, defer_errors=True),
     )
     # HTML, SI and machine.json must describe one version of each output: an
     # output that changes during the publication abandons it before
     # machine.json is written, and the next publication starts over.
     with output_publication_scope() as verify_outputs_unchanged:
-        optional_reports = (
-            write_job_html_report(
+        optional_reports = tuple(
+            writer(
                 evidence.reaction_dir,
                 evidence.state,
                 generation_target=evidence.generation_target,
                 route=evidence.route,
-            ),
-            write_si_block(
-                evidence.reaction_dir,
-                evidence.state,
-                generation_target=evidence.generation_target,
-                route=evidence.route,
-            ),
+            )
+            for writer in (write_job_html_report, write_si_block)
         )
         json_path = write_report_json(
             evidence.reaction_dir,

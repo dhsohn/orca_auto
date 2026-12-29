@@ -237,16 +237,9 @@ class AdmissionStore:
     def list_slots(
         self, *, normalize_file: bool = False, owned: SlotOwnership | None = None
     ) -> list[AdmissionSlot]:
-        with admission_lock(self.root):
-            recorded = _load_slots(self.root)
-            slots, retained = _live_and_retained_slots(recorded, owned)
-            dropped = len(recorded) - len(slots) - len(retained)
-            # Rewrite only when a dead owner is being dropped; every worker
-            # poll and reconcile reads this file, and an unchanged rewrite is
-            # an fsync for nothing.
-            if normalize_file and self.path.exists() and dropped:
-                _admission_persistence.save_slots(self.root, [*slots, *retained])
-            return slots
+        return self._with_live_slots(
+            lambda slots: (slots, False), owned, normalize_file=normalize_file
+        )
 
     def mutate_live_slots(
         self,
@@ -255,11 +248,24 @@ class AdmissionStore:
         owned: SlotOwnership | None = None,
     ) -> _MutationResultT:
         """Mutate the live records; dead records ``owned`` excludes are saved unchanged."""
+        return self._with_live_slots(mutator, owned)
+
+    def _with_live_slots(
+        self,
+        operation: Callable[[list[AdmissionSlot]], tuple[_MutationResultT, bool]],
+        owned: SlotOwnership | None,
+        *,
+        normalize_file: bool = False,
+    ) -> _MutationResultT:
+        """Show only live slots to the operation and preserve excluded records on write."""
         with admission_lock(self.root):
-            slots, retained = _live_and_retained_slots(_load_slots(self.root), owned)
-            result, changed = mutator(slots)
-            if changed:
-                _admission_persistence.save_slots(self.root, [*slots, *retained])
+            recorded = _load_slots(self.root)
+            live, retained = _live_and_retained_slots(recorded, owned)
+            # Decide before the operation can add or remove live records.
+            dropped = len(recorded) != len(live) + len(retained)
+            result, changed = operation(live)
+            if changed or (normalize_file and dropped and self.path.exists()):
+                _admission_persistence.save_slots(self.root, [*live, *retained])
             return result
 
     def mutate_all_slots(

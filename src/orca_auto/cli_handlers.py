@@ -100,6 +100,17 @@ def resolve_command_config(args: argparse.Namespace) -> CommandConfig:
     )
 
 
+def load_command_config_or_report(
+    args: argparse.Namespace, *, json_output: bool
+) -> CommandConfig | None:
+    """Report a configuration failure once so the command can exit with status 1."""
+    try:
+        return resolve_command_config(args)
+    except CommandConfigError as exc:
+        emit_error(exc, hint=exc.hint, json_output=json_output)
+        return None
+
+
 def _configure_orca_logging(args: argparse.Namespace) -> None:
     from orca_auto.orca.cli_logging import configure_logging
 

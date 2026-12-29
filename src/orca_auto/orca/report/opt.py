@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..completion_rules import is_constrained_ts_search
-from ..evidence import CONSTRAINED_TS_SEARCH_NOTE, final_out_path, parsed_final_output
-from ..frequencies import FrequencyAnalysis, ModeSummary, mode_summaries
+from ..evidence import CONSTRAINED_TS_SEARCH_NOTE, final_out_path
+from ..frequencies import ModeSummary
 from ..route_rules import RouteFacts
 from .attempts import (
     AttemptReportRow,
@@ -18,13 +18,14 @@ from .attempts import (
     attempt_report_rows,
     attempts_metric_card,
     earlier_attempt_frequency_note,
-    final_or_latest_frequency_evidence,
+    final_result_and_frequencies,
     latest_optimization_progress,
 )
-from .modes import vibrational_summary_section
+from .modes import summarize_vibrations, vibrational_summary_section
 from .render import (
     ReportComponent,
     ReportHeader,
+    final_energy_card,
     job_meta_html,
     metric_card,
     relative_energy_cycle_chart_svg,
@@ -72,7 +73,6 @@ def collect_opt_report_data(
     formula = method = basis_set = ""
     steps: tuple[tuple[int, float], ...] = ()
     opt_converged = False
-    final_energy: float | None = None
     # Prefer the latest attempt output that actually contains optimization
     # cycles; an execution that died before the first cycle parses to an empty
     # trace and must not mask an earlier attempt's convergence data.
@@ -82,25 +82,10 @@ def collect_opt_report_data(
         steps = tuple((step.cycle, step.energy_hartree) for step in selected.steps)
         opt_converged = selected.is_converged
 
-    # Characterize from the final output first so the card agrees with the
-    # SI block, which reads only the final output; fall back to the attempt
-    # chain only when the final output has no frequency section, and say so.
-    analysis: FrequencyAnalysis | None = None
-    frequency_attempt_index: int | None = None
-    frequency_from_earlier_attempt = False
-    out_path = final_out_path(state)
-    if out_path is not None:
-        try:
-            final_result, analysis = parsed_final_output(out_path)
-            final_energy = final_result.energy_hartree
-        except OSError:
-            analysis = None
-    frequency = final_or_latest_frequency_evidence(attempts, out_path, analysis)
+    final_result, frequency = final_result_and_frequencies(attempts, final_out_path(state))
+    final_energy = final_result.energy_hartree if final_result is not None else None
     analysis = frequency.analysis if frequency is not None else None
-    if frequency is not None:
-        frequency_attempt_index = frequency.attempt_index
-        frequency_from_earlier_attempt = not frequency.from_final_output
-
+    imaginary_count, summaries = summarize_vibrations(analysis)
     return OptReportData(
         header=header,
         kind=kind,
@@ -111,10 +96,10 @@ def collect_opt_report_data(
         steps=steps,
         opt_converged=opt_converged,
         final_energy=final_energy,
-        imaginary_count=analysis.imaginary_count() if analysis is not None else None,
-        mode_summaries=mode_summaries(analysis, None) if analysis is not None else (),
-        frequency_attempt_index=frequency_attempt_index,
-        frequency_from_earlier_attempt=frequency_from_earlier_attempt,
+        imaginary_count=imaginary_count,
+        mode_summaries=summaries,
+        frequency_attempt_index=frequency.attempt_index if frequency is not None else None,
+        frequency_from_earlier_attempt=frequency is not None and not frequency.from_final_output,
         constrained_ts_search=is_constrained_ts_search(route),
     )
 
@@ -147,13 +132,8 @@ def _metric_cards(data: OptReportData, *, is_primary: bool, irc_present: bool) -
     # An IRC facet shows the final energy and frequencies itself.
     cards = []
     if not irc_present and data.final_energy is not None:
-        cards.append(
-            metric_card(
-                "Final energy",
-                f"{data.final_energy:.6f} <small>Eh</small>",
-                f"{data.method}/{data.basis_set}" if data.method and data.basis_set else "",
-            )
-        )
+        level = f"{data.method}/{data.basis_set}" if data.method and data.basis_set else ""
+        cards.append(final_energy_card(data.final_energy, level))
     if data.steps:
         cards.append(
             metric_card(

@@ -25,8 +25,11 @@ from orca_auto.core.artifacts import SI_BLOCK_MD_FILE
 from .. import evidence
 from ..frequencies import ModeSummary, mode_summaries
 from ..parser import OrcaResult
-from ..route_rules import RouteFacts, route_facts
+from ..route_rules import RouteFacts
 from ..statuses import RunStatus
+from ._route import selected_route
+from ._thermochemistry import thermochemistry_rows
+from .attempts import optional_final_output
 from .irc import parse_irc_output
 from .path import IrcPathPoint, path_endpoints, path_marker_point
 from .settings import ReportSetting
@@ -72,14 +75,22 @@ def _lint_warnings(
     return tuple(warnings)
 
 
+def _si_header(name: str, route_line: str, orca_version: str) -> list[str]:
+    version_note = f"        (ORCA {orca_version})" if orca_version else ""
+    return [f"== {name} ==", f"{route_line}{version_note}"]
+
+
+def _append_last_output(lines: list[str], last_out_name: str) -> None:
+    # A resumed run can have multiple outputs. Identify the source of the numbers.
+    if last_out_name:
+        lines.append(f"Last output: {last_out_name}")
+
+
 def render_si_block_md(block: evidence.OrcaStructureEvidence) -> str:
     """One structure's SI block as plain fixed-width text."""
     result = block.result
-    lines = [f"== {block.name} =="]
-
     route = result.input_line or " ".join((result.method, result.basis_set)).strip()
-    version_note = f"        (ORCA {result.orca_version})" if result.orca_version else ""
-    lines.append(f"! {route}{version_note}")
+    lines = _si_header(block.name, f"! {route}", result.orca_version)
     charge_line = (
         f"Charge {result.charge}, Multiplicity {result.multiplicity}"
         if result.electronic_state_verified
@@ -89,18 +100,7 @@ def render_si_block_md(block: evidence.OrcaStructureEvidence) -> str:
         charge_line += f"  ({result.formula})"
     lines.append(charge_line)
 
-    # Label H/G with the temperature only when the output stated one; an SI
-    # must not assert 298.15 K for a run whose thermochemistry line was not
-    # parsed — the job may have used %freq Temp.
-    temp = result.thermo_temperature_k
-    temp_label = f" ({temp:.2f} K)" if temp is not None else ""
-    rows: list[tuple[str, float | None]] = [
-        ("E(el)", result.energy_hartree),
-        ("ZPE correction", result.zpe_correction),
-        (f"H{temp_label}", result.enthalpy),
-        (f"G{temp_label}", result.gibbs_energy),
-        ("G-E(el)", result.gibbs_correction),
-    ]
+    rows = (("E(el)", result.energy_hartree), *thermochemistry_rows(result))
     width = max(len(label) for label, _ in rows)
     for label, value in rows:
         if value is None:
@@ -122,11 +122,7 @@ def render_si_block_md(block: evidence.OrcaStructureEvidence) -> str:
     warnings = _lint_warnings(block.kind, result, block.imaginary_count, block.geometry_scope)
     lines.extend(f"⚠ {warning}" for warning in warnings)
 
-    # Multi-attempt runs keep several outputs (submitted and resumed outputs):
-    # name the one these numbers came from, as the IRC block does.
-    if block.last_out_name:
-        lines.append(f"Last output: {block.last_out_name}")
-
+    _append_last_output(lines, block.last_out_name)
     lines.extend(
         f"{element:<2}  {x:12.6f} {y:12.6f} {z:12.6f}" for element, x, y, z in result.coordinates
     )
@@ -158,10 +154,7 @@ def collect_irc_si_block(
     if out_path is None:
         raise IrcReportError(f"no output file found for {reaction_dir}")
     parsed = parse_irc_output(out_path)
-    try:
-        result, _analysis = evidence.parsed_final_output(out_path)
-    except OSError:
-        result = None
+    result, _ = optional_final_output(out_path)
     return IrcSiBlock(
         name=reaction_dir.name,
         route_line=" ".join(route.route_lines),
@@ -172,40 +165,34 @@ def collect_irc_si_block(
     )
 
 
+def _irc_step_text(point: IrcPathPoint) -> str:
+    return (
+        f"{point.label}; E = {point.energy_hartree:.6f} Eh; "
+        f"relative ΔE = {point.relative_kcal:+.2f} kcal mol⁻¹"
+    )
+
+
 def render_irc_si_block_md(block: IrcSiBlock) -> str:
-    version_note = f"        (ORCA {block.orca_version})" if block.orca_version else ""
-    lines = [
-        f"== {block.name} ==",
-        f"{block.route_line}{version_note}",
-        "IRC validation summary",
-    ]
+    lines = _si_header(block.name, block.route_line, block.orca_version)
+    lines.append("IRC validation summary")
     ts = path_marker_point(block.path_points, "TS")
     endpoint_1, endpoint_2 = path_endpoints(block.path_points)
     if block.path_points:
         lines.append(f"Parsed IRC path points = {len(block.path_points)}")
     if ts is not None:
-        lines.append(
-            f"TS step = {ts.label}; E = {ts.energy_hartree:.6f} Eh; "
-            f"relative ΔE = {ts.relative_kcal:+.2f} kcal mol⁻¹"
-        )
+        lines.append(f"TS step = {_irc_step_text(ts)}")
     for label, point in (("path endpoint 1", endpoint_1), ("path endpoint 2", endpoint_2)):
         if point is None:
             continue
-        endpoint_text = (
-            f"{label}: step {point.label}; E = {point.energy_hartree:.6f} Eh; "
-            f"relative ΔE = {point.relative_kcal:+.2f} kcal mol⁻¹"
-        )
+        endpoint_text = f"{label}: step {_irc_step_text(point)}"
         if ts is not None:
             endpoint_text += f"; from TS = {point.relative_kcal - ts.relative_kcal:+.2f} kcal mol⁻¹"
         lines.append(endpoint_text)
 
-    trajectory_settings = [
-        setting for setting in block.settings if "trajectory" in setting.label.lower()
-    ]
-    for setting in trajectory_settings:
-        lines.append(f"{setting.label}: {setting.value}")
-    if block.last_out_name:
-        lines.append(f"Last output: {block.last_out_name}")
+    for setting in block.settings:
+        if "trajectory" in setting.label.lower():
+            lines.append(f"{setting.label}: {setting.value}")
+    _append_last_output(lines, block.last_out_name)
     lines.append(
         "⚠ IRC endpoints are path endpoints, not fully optimized stationary structures; "
         "optimize endpoints before publishing endpoint coordinates."
@@ -228,11 +215,9 @@ def render_si_block(
     recording the outcome are the publisher's
     (``report.publication.write_si_block``).
     """
-    selected_raw = str(state.get("selected_inp") or "").strip()
-    if not selected_raw:
-        return None
+    route = selected_route(state, route)
     if route is None:
-        route = route_facts(Path(selected_raw))
+        return None
     if route.is_irc:
         irc_block = collect_irc_si_block(reaction_dir, state, route)
         return None if irc_block is None else render_irc_si_block_md(irc_block)

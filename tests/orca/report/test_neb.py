@@ -7,6 +7,8 @@ from typing import Any
 
 import pytest
 
+from orca_auto.orca import evidence
+from orca_auto.orca.report import neb
 from orca_auto.orca.report.composer import collect_html_report_parts
 from orca_auto.orca.report.neb import (
     NebPathPoint,
@@ -15,10 +17,10 @@ from orca_auto.orca.report.neb import (
     _path_plot_x,
 )
 from orca_auto.orca.report.publication import write_job_html_report
-from orca_auto.orca.report.render import ChartSeries, line_chart_svg
 from tests.engine_artifact_helpers import report_generation_target
 from tests.orca_output_helpers import (
     FREQ_TS_BLOCK,
+    NEB_BLOCK,
     write_neb_inp,
     write_neb_irc_out,
     write_neb_out,
@@ -145,6 +147,8 @@ def test_neb_report_decodes_each_attempt_output_once(
     assert data.ts_steps == ((1, -343.999), (2, -343.99864))
     assert data.imaginary_count == 1
     assert data.frequency_attempt_index == (2 if tail == "freq" else 1)
+    component = neb.neb_report_component(data, is_primary=True, irc_present=False)
+    assert f"from attempt {data.frequency_attempt_index}</div>" in component.metrics_html
     assert observed_reads == expected_reads
 
 
@@ -243,20 +247,6 @@ def test_neb_path_plot_x_places_ts_between_neighboring_images() -> None:
     assert _path_plot_x(points, 0) == pytest.approx(4.0)
     assert _path_plot_x(points, 1) == pytest.approx(4.5)
     assert _path_plot_x(points, 2) == pytest.approx(5.0)
-
-
-def test_line_chart_svg_uses_marker_legend_for_single_point_series() -> None:
-    svg = line_chart_svg(
-        (
-            ChartSeries(label="selected point", color="#158a72", dash="", points=((0.5, 0.5),)),
-            ChartSeries(label="path", color="#2f6fb2", dash="", points=((0.0, 0.0), (1.0, 1.0))),
-        ),
-        x_label="image",
-        y_label="energy",
-    )
-
-    assert '<circle cx="90" cy="24" r="3.5" fill="#158a72"/>' in svg
-    assert '<line x1="76" y1="24" x2="104" y2="24" stroke="#158a72"' not in svg
 
 
 def test_neb_report_footer_omits_a_missing_final_output(tmp_path: Path) -> None:
@@ -363,3 +353,136 @@ def test_unconverged_trace_is_not_published_as_final_ts_energy(tmp_path: Path) -
     data = _neb_data(tmp_path, _state(tmp_path, out))
     assert data.ts_steps == ((1, -2.0),)
     assert data.final_energy is None
+
+
+def test_neb_summary_retries_a_temporarily_unreadable_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_neb_inp(tmp_path / "rxn.inp")
+    output = tmp_path / "rxn.out"
+    write_neb_out(output)
+    original_open = builtins.open
+    reads = 0
+
+    def fail_once(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        nonlocal reads
+        if mode == "rb" and Path(file) == output:
+            reads += 1
+            if reads == 1:
+                raise PermissionError("temporary read failure")
+        return original_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", fail_once)
+    data = _neb_data(tmp_path, _state(tmp_path, output))
+
+    assert reads == 2
+    assert data.attempts[0].detail == ""
+    assert len(data.path_points) == 11
+    assert data.final_energy == pytest.approx(-343.99864)
+
+
+def test_neb_publication_rejects_output_changed_between_detail_and_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_neb_inp(tmp_path / "rxn.inp")
+    output = tmp_path / "rxn.out"
+    write_neb_out(output)
+    original = neb.parse_neb_output
+
+    def replace_after_read(path: Path) -> neb.NebParsedOutput:
+        parsed = original(path)
+        if parsed.path_points:
+            path.write_text("replacement\n", encoding="utf-8")
+        return parsed
+
+    monkeypatch.setattr(neb, "parse_neb_output", replace_after_read)
+    with evidence.output_publication_scope() as verify:
+        data = _neb_data(tmp_path, _state(tmp_path, output))
+        assert data.attempts[0].detail
+        assert data.path_points == ()
+        with pytest.raises(evidence.OutputChangedDuringPublication, match="rxn.out"):
+            verify()
+
+
+@pytest.mark.parametrize(
+    ("final_text", "expected"),
+    [
+        (
+            "Geometry Optimization Cycle 1\nFINAL SINGLE POINT ENERGY -3\nTHE OPTIMIZATION HAS CONVERGED\n",
+            -3.0,
+        ),
+        ("FINAL SINGLE POINT ENERGY -3\n", None),
+        ("", None),
+    ],
+)
+def test_neb_refinement_energy_requires_steps_in_the_final_output(
+    tmp_path: Path, final_text: str, expected: float | None
+) -> None:
+    write_neb_inp(tmp_path / "rxn.inp")
+    earlier = tmp_path / "earlier.out"
+    earlier.write_text(
+        "Geometry Optimization Cycle 1\nFINAL SINGLE POINT ENERGY -2\nTHE OPTIMIZATION HAS CONVERGED\n",
+        encoding="utf-8",
+    )
+    final = tmp_path / "final.out"
+    final.write_text(final_text, encoding="utf-8")
+    state = _state(tmp_path, earlier)
+    state["attempts"].append({"index": 2, "out_path": str(final)})
+    state["final_result"]["last_out_path"] = str(final)
+
+    data = _neb_data(tmp_path, state)
+
+    assert data.ts_steps
+    assert data.ts_converged
+    assert data.final_energy == expected
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r", "\r\n"])
+def test_neb_ignores_previous_runs_comments_and_echoes(newline: str) -> None:
+    lines = [NEB_BLOCK, "  * O R C A *"]
+    for prefix in ("  # ", "  |  2> "):
+        lines.extend(prefix + line for line in NEB_BLOCK.splitlines())
+    text = "\n".join(lines).replace("\n", newline)
+    assert neb.parse_neb_output_text(text) == neb.parse_neb_output_text("")
+    assert neb.parse_neb_output_text(text + newline + NEB_BLOCK) == neb.parse_neb_output_text(
+        NEB_BLOCK
+    )
+
+
+@pytest.mark.parametrize(
+    ("images", "expected"),
+    [
+        ((None, None, 4), (3.5, 3.5, 4.0)),
+        ((0, None, None), (0.0, 0.5, 0.5)),
+        ((0, None, None, 6), (0.0, 3.0, 3.0, 6.0)),
+        ((None, None), (10.0, 11.0)),
+    ],
+)
+def test_neb_path_plot_x_skips_adjacent_ts_rows(
+    images: tuple[int | None, ...], expected: tuple[float, ...]
+) -> None:
+    points = tuple(
+        NebPathPoint("TS" if image is None else str(image), i + 10, image, -1.0, 0.0, 0.1, 0.1, "")
+        for i, image in enumerate(images)
+    )
+    assert tuple(_path_plot_x(points, i) for i in range(len(points))) == expected
+
+
+@pytest.mark.parametrize(
+    ("images", "expected"),
+    [
+        ((), ()),
+        ((None, None), ()),
+        ((None, 0, 0), (0.0,)),
+        ((7, 4, 7, None, 5), (4.0, 5.0, 6.0, 7.0)),
+        ((25, None, 2), (2.0, 5.0, 8.0, 11.0, 14.0, 17.0, 20.0, 23.0, 25.0)),
+    ],
+)
+def test_neb_ticks_span_numbered_images_and_include_last_image(
+    images: tuple[int | None, ...], expected: tuple[float, ...]
+) -> None:
+    points = tuple(
+        NebPathPoint("TS" if image is None else str(image), i, image, -1.0, 0.0, 0.1, 0.1, "")
+        for i, image in enumerate(images)
+    )
+    assert neb._path_x_ticks(points) == expected

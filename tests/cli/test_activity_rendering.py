@@ -378,6 +378,25 @@ def _table_lines(
     return [table.header, table.divider, *table.rows]
 
 
+@pytest.mark.parametrize(
+    ("value", "width", "expected"),
+    [
+        ("abcdef", 4, "a..."),
+        ("한글", 4, "한글"),
+        ("한글", 3, "한 "),
+        ("한글이름", 6, "한... "),
+        ("e\u0301한", 3, "e\u0301한"),
+        ("a\u200db", 3, "a\u200db "),
+        ("", 2, "  "),
+        ("한", 0, ""),
+    ],
+)
+def test_fit_cell_preserves_display_width(value: str, width: int, expected: str) -> None:
+    result = terminal_table.fit_cell(value, width)
+    assert result == expected
+    assert terminal_table.display_width(result) == width
+
+
 def test_queue_list_table_truncates_wide_unicode_without_column_drift(monkeypatch) -> None:
     monkeypatch.setattr(
         activity_labels,
@@ -470,6 +489,22 @@ def test_queue_list_table_without_rows_keeps_the_blocker_notes() -> None:
         "  Admission slot file is not valid JSON",
         "  Repair it.",
     )
+
+
+def test_queue_width_caps_and_first_shrink_preserve_id() -> None:
+    rows = [
+        {"activity_id": "q1", "label": "X" * 70},
+        {"activity_id": "q-long-identifier", "label": "short"},
+    ]
+    header, divider, first, second = _table_lines(rows)
+    assert "X" * 29 + "...  " + "X" * 33 + "..." in first
+    assert "q-long-identifier" in second
+    # Existing layout reserves four extra columns before shrinking Detail.
+    assert _table_lines(rows, max_width=len(divider) + 4) == [header, divider, first, second]
+    _, narrower, first, second = _table_lines(rows, max_width=len(divider) + 3)
+    assert len(narrower) == len(divider) - 1
+    assert "X" * 29 + "...  " + "X" * 32 + "..." in first
+    assert "q-long-identifier" in second
 
 
 def test_queue_list_table_fits_within_max_width(monkeypatch) -> None:

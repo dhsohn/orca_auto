@@ -32,11 +32,15 @@ _STUB_CONFIG = CommandConfig(
 @pytest.fixture(autouse=True)
 def _stub_command_config(monkeypatch: pytest.MonkeyPatch) -> None:
     """Commands here read a fixed config; ``_use_real_config`` restores resolution."""
-    monkeypatch.setattr(cli_queue, "resolve_command_config", lambda args: _STUB_CONFIG)
+    monkeypatch.setattr(
+        cli_queue, "load_command_config_or_report", lambda args, *, json_output: _STUB_CONFIG
+    )
 
 
 def _use_real_config(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cli_queue, "resolve_command_config", cli_handlers.resolve_command_config)
+    monkeypatch.setattr(
+        cli_queue, "load_command_config_or_report", cli_handlers.load_command_config_or_report
+    )
 
 
 def _strip_ansi(text: str) -> str:
@@ -169,6 +173,22 @@ def test_queue_header_band_respects_terminal_width() -> None:
         label in summary for label in ("running", "queued", "done", "failed", "cancelled", "other")
     )
     assert "3 active" in _strip_ansi(narrow_title)
+
+
+def test_queue_header_wraps_only_when_a_bucket_exceeds_the_line() -> None:
+    rows = [{"status": "running"}, {"status": "queued"}]
+    running = f"{terminal.status_icon('running')} 1 running"
+    queued = f"{terminal.status_icon('queued')} 1 queued"
+    combined = f"  {running} · {queued}"
+    width = terminal_table.display_width(combined)
+
+    def summary(limit: int) -> list[str]:
+        lines = cli_queue._queue_header_band_lines(rows, active_simulations=1, max_width=limit)
+        return [_strip_ansi(line) for line in lines[1:]]
+
+    assert summary(width) == [combined]
+    assert summary(width - 1) == [f"  {running}", f"  {queued}"]
+    assert summary(4) == [" ...", " ..."]
 
 
 def test_queue_elapsed_prefers_attempt_anchor_metadata() -> None:

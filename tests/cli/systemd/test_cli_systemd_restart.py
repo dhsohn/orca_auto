@@ -146,7 +146,7 @@ def test_cmd_service_restart_prefers_enabled_engine_target_over_active_runtime()
         ),
     )
 
-    assert cli_systemd_status._selected_service_mode(statuses) == "worker-only"
+    assert cli_systemd_status._service_health(statuses).mode == "worker-only"
     assert result == 0
     # Unit selection reads enablement only.
     assert not any(

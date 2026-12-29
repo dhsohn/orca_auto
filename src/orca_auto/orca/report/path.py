@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import TypeVar
 
+from ..output_status import final_engine_text, is_execution_output_line, iter_output_lines
 from .render import ChartSeries, line_chart_svg
 
 _NUMBER = r"[-+]?\d+(?:\.\d+)?(?:[Ee][-+]?\d+)?"
@@ -56,6 +57,28 @@ class NebPathPoint(PathPoint):
 P = TypeVar("P", bound=PathPoint)
 
 
+def execution_text_and_marker(text: str, marker: Callable[[str], bool]) -> tuple[str, bool]:
+    """Check the driver marker on the same final-run lines used for the tables."""
+    # final_engine_text normalizes CR and CRLF, so line lengths are offsets
+    # into this text. Only split a retained span when a line is excluded.
+    text = final_engine_text(text)
+    spans: list[str] = []
+    start = offset = 0
+    found = False
+    for line in iter_output_lines(text):
+        if is_execution_output_line(line):
+            found = found or marker(line)
+        else:
+            if start < offset:
+                spans.append(text[start:offset])
+            start = offset + len(line)
+        offset += len(line)
+    if not spans:
+        return text[start:], found
+    spans.append(text[start:])
+    return "".join(spans), found
+
+
 def path_summary_row_re(label_pattern: str, *, trailing_columns: bool = False) -> re.Pattern[str]:
     """Row regex: label, E, ΔE, max gradient, RMS gradient, optional ``<= MARKER``.
 
@@ -70,6 +93,19 @@ def path_summary_row_re(label_pattern: str, *, trailing_columns: bool = False) -
     )
 
 
+def _table_lines(text: str) -> Iterator[str]:
+    """Yield LF-delimited rows without allocating a list for the entire output.
+
+    The driver has normalized CR and CRLF. Other separators inside an
+    execution line must not expose additional table rows.
+    """
+    start = 0
+    while (end := text.find("\n", start)) != -1:
+        yield text[start:end]
+        start = end + 1
+    yield text[start:]
+
+
 def parse_path_summary(
     text: str,
     *,
@@ -80,7 +116,7 @@ def parse_path_summary(
     """Rows of the last path summary in ``text``; a later summary replaces an earlier one."""
     points: list[P] = []
     in_summary = False
-    for line in text.split("\n"):
+    for line in _table_lines(text):
         if header_re.search(line):
             in_summary = True
             points = []
@@ -135,7 +171,7 @@ def iter_phase_table_rows(
     """
     phase = ""
     table_started = False
-    for line in text.split("\n"):
+    for line in _table_lines(text):
         new_phase = phase_of_line(line)
         if new_phase is not None:
             phase = new_phase
@@ -220,12 +256,13 @@ def path_profile_chart_svg(
     """Relative-energy profile with single-point ``(label, color, index)`` highlights."""
     if len(points) < 2:
         return ""
+    coordinates = tuple((x_of(index), point.relative_kcal) for index, point in enumerate(points))
     series = [
         ChartSeries(
             label=path_label,
             color="#2f6fb2",
             dash="",
-            points=tuple((x_of(index), point.relative_kcal) for index, point in enumerate(points)),
+            points=coordinates,
         )
     ]
     for label, color, index in highlights:
@@ -236,7 +273,7 @@ def path_profile_chart_svg(
                 label=label,
                 color=color,
                 dash="",
-                points=((x_of(index), points[index].relative_kcal),),
+                points=(coordinates[index],),
             )
         )
     return line_chart_svg(
@@ -253,6 +290,7 @@ __all__ = [
     "NebPathPoint",
     "PathPoint",
     "attempt_detail_text",
+    "execution_text_and_marker",
     "iter_phase_table_rows",
     "parse_path_summary",
     "path_endpoints",

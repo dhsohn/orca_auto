@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import html
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
+_LINE_BREAK = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
 _DOTTED_SETTING_RE = re.compile(r"^\s*([^\s.].*?)\s*\.{3,}\s+(\S.*?)\s*$")
 
 
@@ -20,6 +21,16 @@ _DOTTED_SETTING_RE = re.compile(r"^\s*([^\s.].*?)\s*\.{3,}\s+(\S.*?)\s*$")
 class ReportSetting:
     label: str
     value: str
+
+
+def iter_settings_lines(text: str) -> Iterator[str]:
+    """Match str.splitlines() lazily so each driver can stop at its section boundary."""
+    start = 0
+    for match in _LINE_BREAK.finditer(text):
+        yield text[start : match.start()]
+        start = match.end()
+    if start < len(text):
+        yield text[start:]
 
 
 def match_dotted_setting(line: str) -> ReportSetting | None:
@@ -47,6 +58,7 @@ def settings_table_html(settings: Sequence[ReportSetting]) -> str:
 
 __all__ = [
     "ReportSetting",
+    "iter_settings_lines",
     "match_dotted_setting",
     "settings_table_html",
 ]

@@ -10,6 +10,7 @@ from orca_auto.orca.resource_directives import (
     prepare_submission_resource_request,
     read_maxcore,
     read_nprocs,
+    read_nprocs_from_text,
     resource_request_from_lines,
 )
 
@@ -120,6 +121,21 @@ def test_resource_request_from_lines_uses_inp_values() -> None:
     lines = "! Opt\n%pal\n  nprocs 6\nend\n%maxcore 3072\n* xyz 0 1\nH 0 0 0\nH 0 0 0.74\n*\n"
 
     assert resource_request_from_lines(lines.splitlines()) == {"max_cores": 6, "max_memory_gb": 18}
+
+
+@pytest.mark.parametrize(
+    ("route", "block", "expected"),
+    [(8, 2, 8), (2, 8, 8), (0, 0, None)],
+)
+def test_read_nprocs_combines_block_and_route_counts(
+    route: int, block: int, expected: int | None
+) -> None:
+    assert read_nprocs([f"! SP PAL{route}", f"%pal nprocs {block} end"]) == expected
+
+
+def test_read_nprocs_from_text_uses_largest_positive_count() -> None:
+    assert read_nprocs_from_text("nprocs 0 nprocs=8 nprocs 2") == 8
+    assert read_nprocs_from_text("nprocs 0") is None
 
 
 def test_resource_readers_use_maximum() -> None:

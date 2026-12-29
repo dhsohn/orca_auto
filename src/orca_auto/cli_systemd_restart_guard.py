@@ -21,6 +21,7 @@ from orca_auto.core.admission import (
 )
 from orca_auto.core.admission.persistence import ADMISSION_LOCK_NAME
 from orca_auto.core.config.files import ORCA_AUTO_CONFIG_ENV_VAR, YAML_CONFIG_LOAD_EXCEPTIONS
+from orca_auto.core.utils.persistence import FileSignature, file_signature
 from orca_auto.orca.config import load_config
 
 
@@ -28,7 +29,7 @@ from orca_auto.orca.config import load_config
 class _WorkerBinding:
     unit: str
     config: Path
-    config_identity: tuple[int, int, int, int, int]
+    config_identity: FileSignature
     admission_root: Path
     pid: int
     start_ticks: int | None
@@ -55,6 +56,16 @@ def _installed_config(
             f"Service configuration must be an existing absolute regular file for {unit}."
         ) from None
 
+    _verify_worker_command(unit, run=run)
+    return config
+
+
+def _verify_worker_command(
+    unit: str,
+    *,
+    run: Callable[..., subprocess.CompletedProcess[Any]],
+) -> None:
+    """Reject commands that could override the unit's configuration binding."""
     command = cli_systemd_evidence.strict_unit_property(unit, "ExecStart", run=run)
     argv_matches = re.findall(r"\bargv\[\]=(.*?)\s*;", command)
     executable_matches = re.findall(r"\bpath=(.*?)\s*;", command)
@@ -74,14 +85,57 @@ def _installed_config(
         or argv[1:] not in (worker_args, ["-I", *worker_args])
     ):
         raise ValueError(f"Unsupported worker command or custom configuration override for {unit}.")
-    return config
 
 
-def _config_identity(config: Path) -> tuple[int, int, int, int, int]:
+def _config_identity(config: Path) -> FileSignature:
     info = config.lstat()
     if not stat.S_ISREG(info.st_mode) or config.resolve(strict=True) != config:
         raise ValueError("Service configuration identity changed.")
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    return file_signature(info)
+
+
+def _worker_process_identity(
+    unit: str,
+    *,
+    config: Path,
+    config_updated_ns: int,
+    run: Callable[..., subprocess.CompletedProcess[Any]],
+    read_process_file: Callable[[str], bytes],
+) -> tuple[int, int | None, int | None]:
+    """Verify the running process against the unit, or record that it is stopped."""
+    pid_text = cli_systemd_evidence.strict_unit_property(unit, "MainPID", run=run)
+    if not pid_text.isdecimal():
+        raise ValueError(f"Cannot verify worker process identity for {unit}.")
+    pid = int(pid_text)
+    if not pid:
+        return pid, None, None
+
+    try:
+        ticks = cli_systemd_evidence.read_process_start_ticks(
+            pid, read_process_file=read_process_file
+        )
+        values = cli_systemd_evidence.process_environ(pid, read_process_file=read_process_file).get(
+            ORCA_AUTO_CONFIG_ENV_VAR, []
+        )
+        if values != [str(config)]:
+            raise ValueError
+        if (
+            cli_systemd_evidence.read_process_start_ticks(pid, read_process_file=read_process_file)
+            != ticks
+        ):
+            raise ValueError
+
+        started_ns = cli_systemd_evidence.unit_start_epoch_ns(unit, run=run)
+        # This conservative timestamp check rejects ordinary live config
+        # edits; it is not a frozen copy of the process's loaded config.
+        # Operating policy still forbids reconfiguring running workers.
+        if config_updated_ns > started_ns:
+            raise ValueError
+        if cli_systemd_evidence.strict_unit_property(unit, "MainPID", run=run) != pid_text:
+            raise ValueError
+    except (OSError, ValueError):
+        raise ValueError(f"Cannot verify unchanged running configuration for {unit}.") from None
+    return pid, ticks, started_ns
 
 
 def _worker_binding(
@@ -99,46 +153,14 @@ def _worker_binding(
             raise ValueError
     except (*YAML_CONFIG_LOAD_EXCEPTIONS, RuntimeError):
         raise ValueError(f"Cannot verify current configuration for {unit}.") from None
-    pid_text = cli_systemd_evidence.strict_unit_property(unit, "MainPID", run=run)
-    if not pid_text.isdecimal():
-        raise ValueError(f"Cannot verify worker process identity for {unit}.")
-    pid = int(pid_text)
-    ticks: int | None = None
-    started_ns: int | None = None
-    if pid:
-        try:
-            ticks = cli_systemd_evidence.read_process_start_ticks(
-                pid, read_process_file=read_process_file
-            )
-            values = cli_systemd_evidence.process_environ(
-                pid, read_process_file=read_process_file
-            ).get(ORCA_AUTO_CONFIG_ENV_VAR, [])
-            if values != [str(config)]:
-                raise ValueError
-            if (
-                cli_systemd_evidence.read_process_start_ticks(
-                    pid, read_process_file=read_process_file
-                )
-                != ticks
-            ):
-                raise ValueError
-
-            def checked_run(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[Any]:
-                result = run(*args, **kwargs)
-                if result.returncode != 0 or str(result.stderr or "").strip():
-                    raise ValueError
-                return result
-
-            started_ns = cli_systemd_evidence.unit_start_epoch_ns(unit, run=checked_run)
-            # This conservative timestamp check rejects ordinary live config
-            # edits; it is not a frozen copy of the process's loaded config.
-            # Operating policy still forbids reconfiguring running workers.
-            if max(identity[3:]) > started_ns:
-                raise ValueError
-            if cli_systemd_evidence.strict_unit_property(unit, "MainPID", run=run) != pid_text:
-                raise ValueError
-        except (OSError, ValueError):
-            raise ValueError(f"Cannot verify unchanged running configuration for {unit}.") from None
+    _, _, _, mtime_ns, ctime_ns = identity
+    pid, ticks, started_ns = _worker_process_identity(
+        unit,
+        config=config,
+        config_updated_ns=max(mtime_ns, ctime_ns),
+        run=run,
+        read_process_file=read_process_file,
+    )
     return _WorkerBinding(unit, config, identity, root, pid, ticks, started_ns)
 
 

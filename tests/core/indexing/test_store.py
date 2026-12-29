@@ -193,12 +193,32 @@ def test_resolve_candidate_path_returns_none_when_resolve_raises_oserror(
         def expanduser(self) -> ExplodingPath:
             return self
 
+        def is_absolute(self) -> bool:
+            return True
+
         def resolve(self) -> Path:
             raise OSError("cannot resolve")
 
     monkeypatch.setattr(indexing_store, "Path", ExplodingPath)
 
     assert _resolve_candidate_path("  /tmp/example  ") is None
+
+
+def test_upsert_and_reload_normalize_the_same_fields(tmp_path: Path) -> None:
+    record = replace(
+        _record(" job ", status=" completed ", latest_known_path=" /tmp/job "),
+        resource_request={" cores ": 8, " ": 1},
+        resource_actual={" memory ": 16},
+    )
+    expected = replace(
+        _record("job", status="completed", latest_known_path="/tmp/job"),
+        resource_request={"cores": 8},
+        resource_actual={"memory": 16},
+    )
+
+    assert upsert_job_location(tmp_path, record) == expected
+    assert list_job_locations(tmp_path) == [expected]
+    assert record.resource_request == {" cores ": 8, " ": 1}
 
 
 def test_upsert_replaces_existing_record_by_job_id(tmp_path: Path) -> None:
@@ -313,6 +333,23 @@ def test_prune_job_locations_keeps_rows_without_an_absolute_path(tmp_path: Path)
         "job-null",
         "job-relative",
     ]
+
+
+def test_prune_expands_home_but_ignores_relative_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "live").mkdir()
+    present = _record("present", original_run_dir="~/live")
+    missing = _record("missing", original_run_dir="~/gone", latest_known_path="live")
+    for record in (present, missing):
+        upsert_job_location(tmp_path, record)
+
+    result = prune_job_locations(tmp_path, apply=True)
+
+    assert result.pruned == (missing,)
+    assert list_job_locations(tmp_path) == [present]
 
 
 def test_prune_job_locations_apply_without_prunable_rows_leaves_the_bytes(

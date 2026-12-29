@@ -171,12 +171,21 @@ def test_stopped_worker_still_requires_idle_admission(tmp_path: Path, reserved: 
 
 
 @pytest.mark.parametrize("failure", ["returncode", "stderr", "exception"])
-def test_unreadable_systemd_evidence_refuses_restart(tmp_path: Path, failure: str) -> None:
+@pytest.mark.parametrize(
+    ("property_name", "error"),
+    [
+        ("Environment", "Cannot inspect Environment"),
+        ("ExecMainStartTimestamp", "Cannot verify unchanged running configuration"),
+    ],
+)
+def test_unreadable_systemd_evidence_refuses_restart(
+    tmp_path: Path, failure: str, property_name: str, error: str
+) -> None:
     evidence = RestartEvidence({WORKER: admission_site(tmp_path)})
 
     def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         result = evidence.run(argv, **kwargs)
-        if "--property=Environment" in argv:
+        if f"--property={property_name}" in argv:
             if failure == "exception":
                 raise OSError("injected bus error")
             if failure == "returncode":
@@ -186,7 +195,7 @@ def test_unreadable_systemd_evidence_refuses_restart(tmp_path: Path, failure: st
         return result
 
     with (
-        pytest.raises(ValueError, match="Cannot inspect Environment"),
+        pytest.raises(ValueError, match=error),
         cli_systemd_restart_guard.guard_service_restart(
             WORKER, run=run, read_process_file=evidence.read_process_file
         ),
@@ -485,3 +494,21 @@ def test_guard_compares_config_times_to_exact_subsecond_start(
             pytest.fail("a config change after the exact start must still block restart")
     _assert_unlocked(site.admission)
     assert slots.read_bytes() == before
+
+
+def test_config_identity_preserves_stat_order_and_rejects_symlinks(tmp_path: Path) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text("{}", encoding="utf-8")
+    info = config.lstat()
+    assert cli_systemd_restart_guard._config_identity(config) == (
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
+
+    alias = tmp_path / "alias.yaml"
+    alias.symlink_to(config)
+    with pytest.raises(ValueError, match="Service configuration identity changed"):
+        cli_systemd_restart_guard._config_identity(alias)

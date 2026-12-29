@@ -12,6 +12,7 @@ from orca_auto.core.config import (
     MessengerConfig,
 )
 from orca_auto.core.config.files import (
+    INVALID_MAPPING_MESSAGE,
     SharedConfig,
     configured_mapping_section,
     load_shared_config,
@@ -39,7 +40,6 @@ _TEMPLATE_ORCA_EXECUTABLE = "/path/to/orca/orca"
 _ORCA_CONFIG_FIELDS = frozenset({"paths", "runtime"})
 _ORCA_RUNTIME_CONFIG_FIELDS = frozenset({"scratch_min_free_gb", "scratch_root"})
 _ORCA_PATH_CONFIG_FIELDS = frozenset({"orca_executable"})
-_INVALID_MAPPING_MESSAGE = "YAML top-level is not a mapping: {path}"
 
 
 @dataclass(frozen=True)
@@ -99,7 +99,7 @@ def load_orca_shared_config(
     config_path: str | Path,
     *,
     missing_error: Callable[[Path], Exception] | None = None,
-    invalid_message: str = _INVALID_MAPPING_MESSAGE,
+    invalid_message: str = INVALID_MAPPING_MESSAGE,
 ) -> tuple[Path, SharedConfig, OrcaConfigSections]:
     """Require, load, and fully validate one shared ``orca_auto.yaml``."""
 
@@ -114,7 +114,7 @@ def load_orca_shared_config(
 def load_orca_shared_config_mapping(
     config_path: str | Path,
     *,
-    invalid_message: str = _INVALID_MAPPING_MESSAGE,
+    invalid_message: str = INVALID_MAPPING_MESSAGE,
 ) -> tuple[Path, dict[str, Any]]:
     """Load and fully validate one shared ``orca_auto.yaml``, returning the raw mapping."""
 

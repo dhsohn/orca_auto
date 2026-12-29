@@ -193,22 +193,14 @@ def require_direct_generation_owner(
         _verify_direct_generation_owner(generation_fd, owner_token)
 
 
-def _remove_emptied_directory_at(
+def _rmdir_if_unchanged(
     parent_fd: int,
     name: str,
     *,
-    child_fd: int,
     child_identity: tuple[int, int],
     label: str,
 ) -> None:
-    """Empty a pinned directory, then unlink it only while it is still that directory.
-
-    The name is reopened and matched against the identity that was pinned before
-    the contents were removed, so a directory swapped in during the removal is
-    refused instead of being unlinked in the original's place.
-    """
-
-    _remove_directory_contents_at(child_fd, label=label)
+    """Recheck the pinned identity in case the directory was swapped while emptying it."""
     verified_child = _open_stable_directory_at(
         parent_fd,
         name,
@@ -221,7 +213,6 @@ def _remove_emptied_directory_at(
         os.rmdir(name, dir_fd=parent_fd)
     finally:
         os.close(verified_child_fd)
-    os.fsync(parent_fd)
 
 
 def _remove_directory_contents_at(directory_fd: int, *, label: str) -> None:
@@ -250,18 +241,12 @@ def _remove_directory_contents_at(directory_fd: int, *, label: str) -> None:
         child_fd, child_identity = opened
         try:
             _remove_directory_contents_at(child_fd, label=label)
-            verified = _open_stable_directory_at(
+            _rmdir_if_unchanged(
                 directory_fd,
                 name,
+                child_identity=child_identity,
                 label=f"{label} component",
-                expected_identity=child_identity,
             )
-            assert verified is not None
-            verified_fd, _identity = verified
-            try:
-                os.rmdir(name, dir_fd=directory_fd)
-            finally:
-                os.close(verified_fd)
         finally:
             os.close(child_fd)
     os.fsync(directory_fd)
@@ -297,13 +282,14 @@ def cleanup_unowned_direct_generation_directory(
             return
         job_fd, generation_fd, generation_identity = pinned
         _verify_direct_generation_owner(generation_fd, expected_owner_token)
-        _remove_emptied_directory_at(
+        _remove_directory_contents_at(generation_fd, label=f"{label} generation")
+        _rmdir_if_unchanged(
             job_fd,
             safe_namespace,
-            child_fd=generation_fd,
             child_identity=generation_identity,
             label=f"{label} generation",
         )
+        os.fsync(job_fd)
 
 
 __all__ = [

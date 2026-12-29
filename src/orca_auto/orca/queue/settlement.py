@@ -52,9 +52,10 @@ from .entries import (
 )
 from .models import TerminalReplayWorkItem
 from .terminal_marker import (
+    DecodedTerminalMarker,
     TerminalGenerationVerdict,
+    decode_terminal_marker,
     load_state_generation_fingerprint,
-    state_fingerprint_from_payload,
     terminal_generation_verdict,
     terminal_replay_marker_from_entry,
 )
@@ -137,7 +138,7 @@ def mark_terminal_row(
 
 def _claimed_generation(entry: QueueEntry) -> str:
     """Reconstruct the original row digest while its replacement is only reserved."""
-    metadata = queue_entry_metadata(entry)
+    metadata = entry.metadata
     snapshot = metadata.get("execution_snapshot")
     if not isinstance(snapshot, dict) or not metadata.get(RECOVERY_REBIND_CLAIM_METADATA_KEY):
         return ""
@@ -147,15 +148,16 @@ def _claimed_generation(entry: QueueEntry) -> str:
         return ""
     if claim is None:
         return ""
+    previous = queue_entry_metadata(entry)
     # The first reservation adds both keys. Subsequent reservations replace
     # a counter and the null claim left by successful publication.
     if count == 1:
-        del metadata[RECOVERY_REBIND_COUNT_METADATA_KEY]
-        del metadata[RECOVERY_REBIND_CLAIM_METADATA_KEY]
+        del previous[RECOVERY_REBIND_COUNT_METADATA_KEY]
+        del previous[RECOVERY_REBIND_CLAIM_METADATA_KEY]
     else:
-        metadata[RECOVERY_REBIND_COUNT_METADATA_KEY] = count - 1
-        metadata[RECOVERY_REBIND_CLAIM_METADATA_KEY] = None
-    return queue_entry_generation_token(replace(entry, metadata=metadata))
+        previous[RECOVERY_REBIND_COUNT_METADATA_KEY] = count - 1
+        previous[RECOVERY_REBIND_CLAIM_METADATA_KEY] = None
+    return queue_entry_generation_token(replace(entry, metadata=previous))
 
 
 def new_work_item(
@@ -166,7 +168,24 @@ def new_work_item(
     reaction_key: str,
 ) -> TerminalReplayWorkItem:
     """The immutable settlement snapshot of a terminal row, marker fields first."""
-    metadata = queue_entry_metadata(entry)
+    return _build_work_item(
+        queue_root,
+        entry,
+        decode_terminal_marker(entry),
+        reaction_dir=reaction_dir,
+        reaction_key=reaction_key,
+    )
+
+
+def _build_work_item(
+    queue_root: Path,
+    entry: QueueEntry,
+    decoded: DecodedTerminalMarker | None,
+    *,
+    reaction_dir: str,
+    reaction_key: str,
+) -> TerminalReplayWorkItem:
+    metadata = entry.metadata
     snapshot = metadata.get("execution_snapshot")
     try:
         execution_provenance = (
@@ -174,27 +193,27 @@ def new_work_item(
         )
     except (TypeError, ValueError):
         execution_provenance = None
-    marker = terminal_replay_marker_from_entry(entry)
+    marker = decoded.payload if decoded is not None else {}
     selected_inp = str(
-        (marker or {}).get("selected_inp")
+        marker.get("selected_inp")
         or metadata.get("selected_inp")
         or metadata.get("selected_input_path")
         or ""
     ).strip()
-    observed_state = state_fingerprint_from_payload((marker or {}).get("observed_state"))
-    if observed_state is None:
-        observed_state = load_state_generation_fingerprint(
-            Path(reaction_dir).expanduser().resolve()
-        )
+    observed_state = (
+        decoded.observed_state
+        if decoded is not None
+        else load_state_generation_fingerprint(Path(reaction_dir).expanduser().resolve())
+    )
     return TerminalReplayWorkItem(
         queue_root=Path(queue_root).expanduser().resolve(),
         queue_id=entry.queue_id,
         reaction_dir=reaction_dir,
         reaction_key=reaction_key,
-        task_id=str((marker or {}).get("task_id") or entry.task_id or "").strip(),
+        task_id=str(marker.get("task_id") or entry.task_id or "").strip(),
         observed_status=entry.status.value,
         selected_inp=selected_inp,
-        error=str((marker or {}).get("error") or entry.error or "queue_failed"),
+        error=str(marker.get("error") or entry.error or "queue_failed"),
         execution_provenance=execution_provenance,
         recorded_run_id=str(metadata.get("run_id") or "").strip(),
         observed_state=observed_state,
@@ -205,15 +224,20 @@ def new_work_item(
 
 def work_item_for_row(queue_root: Path, entry: QueueEntry | None) -> TerminalReplayWorkItem | None:
     """The work item a marked terminal row still owes; ``None`` when no marker is left."""
-    if entry is None or terminal_replay_marker_from_entry(entry) is None:
+    if entry is None:
+        return None
+    decoded = decode_terminal_marker(entry)
+    if decoded is None:
         return None
     reaction_dir = queue_entry_reaction_dir(entry)
-    reaction_key = reaction_dir_key(entry)
+    reaction_key = reaction_key_for_dir(reaction_dir)
     if not reaction_dir or not reaction_key:
         raise RuntimeError(
             f"terminal replay marker has no durable reaction identity: {entry.queue_id}"
         )
-    return new_work_item(queue_root, entry, reaction_dir=reaction_dir, reaction_key=reaction_key)
+    return _build_work_item(
+        queue_root, entry, decoded, reaction_dir=reaction_dir, reaction_key=reaction_key
+    )
 
 
 # The verdicts that prove a newer generation owns the directory. An unreadable

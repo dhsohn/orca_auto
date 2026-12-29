@@ -97,41 +97,30 @@ def _close_http_error(exc: HTTPError) -> None:
         pass
 
 
+def _retry_after_from_body(exc: HTTPError) -> float | None:
+    try:
+        body = exc.read(_MAX_ERROR_BODY_BYTES)
+        decoded = json.loads(body.decode("utf-8")) if body else None
+    except (AttributeError, HTTPException, OSError, TypeError, ValueError):
+        return None
+    if not isinstance(decoded, Mapping):
+        return None
+    return _numeric_retry_after(decoded.get("retry_after"))
+
+
 def _retry_after_from_error(exc: HTTPError) -> tuple[float | None, str]:
     """Return a bounded Discord retry delay without surfacing response secrets."""
-    candidates: list[float] = []
-    headers = getattr(exc, "headers", None)
-    header_value = headers.get("Retry-After") if headers is not None else None
-    header_delay = _numeric_retry_after(header_value)
-    if header_delay is not None:
-        # Discord documents the response header as authoritative. Avoid reading
-        # an error stream we do not need: a truncated 429 body must not turn a
-        # perfectly usable header into an exception at the notification boundary.
-        _close_http_error(exc)
-        if header_delay > _MAX_RETRY_DELAY_SECONDS:
-            return None, "discord_retry_after_exceeds_limit"
-        return header_delay, ""
-
     try:
-        try:
-            body = exc.read(_MAX_ERROR_BODY_BYTES)
-            decoded = json.loads(body.decode("utf-8")) if body else None
-        except (AttributeError, HTTPException, OSError, TypeError, ValueError):
-            decoded = None
+        headers = getattr(exc, "headers", None)
+        delay = _numeric_retry_after(headers.get("Retry-After") if headers is not None else None)
+        # A usable header is authoritative, even when it exceeds our limit.
+        # Avoid reading a potentially truncated body in that case.
+        if delay is None:
+            delay = _retry_after_from_body(exc)
     finally:
-        # HTTPError owns the response stream. Closing it here prevents a socket
-        # leak on repeated rate-limit responses.
         _close_http_error(exc)
-    if isinstance(decoded, Mapping):
-        body_delay = _numeric_retry_after(decoded.get("retry_after"))
-        if body_delay is not None:
-            candidates.append(body_delay)
 
-    if not candidates:
-        return None, ""
-    # The JSON body is a fallback for responses/proxies which omit the header.
-    delay = candidates[0]
-    if delay > _MAX_RETRY_DELAY_SECONDS:
+    if delay is not None and delay > _MAX_RETRY_DELAY_SECONDS:
         return None, "discord_retry_after_exceeds_limit"
     return delay, ""
 

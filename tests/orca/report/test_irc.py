@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from orca_auto.orca import evidence
+from orca_auto.orca.report import irc, si
 from orca_auto.orca.report.composer import collect_html_report_parts
 from orca_auto.orca.report.irc import IrcReportData, parse_irc_output, parse_irc_output_text
 from orca_auto.orca.report.publication import write_job_html_report, write_report_files
+from orca_auto.orca.route_rules import route_facts
 from tests.engine_artifact_helpers import bind_report_generation, report_generation_target
 from tests.orca_output_helpers import (
     IRC_BLOCK,
@@ -346,6 +349,10 @@ def test_combined_optts_freq_irc_route_renders_composite_sections(tmp_path: Path
     assert "Vibrational summary" in text
     assert "IRC path profile" in text
     assert "TS opt cycles" in text
+    assert text.index("TS optimization convergence") < text.index("Calculation summary")
+    assert text.count("<h2>Attempt chain</h2>") == 1
+    assert text.count("<h2>Vibrational summary</h2>") == 1
+    assert text.count(">IRC path found</span>") == 1
     assert text.count('<div class="metric-label">Final energy</div>') == 1
     assert text.count('<div class="metric-label">Imaginary frequencies</div>') == 1
 
@@ -447,3 +454,114 @@ def test_write_report_files_emits_irc_html_and_summary_si(tmp_path: Path) -> Non
     assert "IRC validation summary" in si_text
     assert "Storing full IRC trajectory in: job_IRC_Full_trj.xyz" in si_text
     assert "C      0.000000" not in si_text
+
+
+def _completed_irc_job(tmp_path: Path) -> tuple[Path, dict[str, Any]]:
+    selected = tmp_path / "rxn.inp"
+    output = tmp_path / "rxn.out"
+    route = "! B3LYP def2-SVP IRC"
+    write_irc_inp(selected, route)
+    write_irc_out(output, route=route)
+    return selected, _state(tmp_path, output)
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_irc_si_requires_a_readable_final_path_even_when_html_can_show_history(
+    tmp_path: Path, missing: bool
+) -> None:
+    selected, state = _completed_irc_job(tmp_path)
+    final = tmp_path / "final.out"
+    if not missing:
+        final.mkdir()
+    state["final_result"]["last_out_path"] = str(final)
+
+    data = _irc_data(tmp_path, state)
+    assert data.attempts[0].detail == "5 path pts, 5 IRC iter"
+    assert data.path_points == ()
+    assert data.result is None
+    with pytest.raises(si.IrcReportError if missing else OSError):
+        si.collect_irc_si_block(tmp_path, state, route_facts(selected))
+
+
+def test_irc_path_survives_an_unreadable_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    selected, state = _completed_irc_job(tmp_path)
+
+    def unavailable(*args: Any, **kwargs: Any) -> None:
+        raise PermissionError("result unreadable")
+
+    monkeypatch.setattr(evidence, "_parsed_output", unavailable)
+    data = _irc_data(tmp_path, state)
+    block = si.collect_irc_si_block(tmp_path, state, route_facts(selected))
+
+    assert data.result is None
+    assert block is not None
+    assert data.orca_version == block.orca_version == ""
+    assert data.path_points == block.path_points
+    assert len(data.path_points) == 5
+
+
+def test_irc_html_keeps_result_when_path_read_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    selected, state = _completed_irc_job(tmp_path)
+
+    def unavailable(*args: Any, **kwargs: Any) -> None:
+        raise PermissionError("path unreadable")
+
+    monkeypatch.setattr(irc, "parsed_output_facts", unavailable)
+    data = _irc_data(tmp_path, state)
+
+    assert data.path_points == ()
+    assert data.result is not None
+    assert data.orca_version == "6.0.1"
+    with pytest.raises(PermissionError, match="path unreadable"):
+        si.collect_irc_si_block(tmp_path, state, route_facts(selected))
+
+
+def test_irc_result_parse_error_is_not_treated_as_missing_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    selected, state = _completed_irc_job(tmp_path)
+    state["attempts"] = []
+
+    def invalid(*args: Any, **kwargs: Any) -> None:
+        raise ValueError("invalid result")
+
+    monkeypatch.setattr(evidence, "_parsed_output", invalid)
+    with pytest.raises(ValueError, match="invalid result"):
+        _irc_data(tmp_path, state)
+    with pytest.raises(ValueError, match="invalid result"):
+        si.collect_irc_si_block(tmp_path, state, route_facts(selected))
+
+
+@pytest.mark.parametrize(
+    ("method", "basis", "level"),
+    [("M<", "B", "M&lt;/B"), ("", "B", "B"), ("M", "", "M"), ("", "", "")],
+)
+def test_irc_summary_and_card_use_report_level(
+    tmp_path: Path, method: str, basis: str, level: str
+) -> None:
+    _, state = _completed_irc_job(tmp_path)
+    data = _irc_data(tmp_path, state)
+    assert data.result is not None
+    result = replace(
+        data.result,
+        energy_hartree=-1.23456789,
+        solvation="water",
+        charge=-1,
+        multiplicity=2,
+        electronic_state_verified=False,
+    )
+    data = replace(data, method=method, basis_set=basis, result=result)
+    summary = irc._calculation_summary_html(data)
+    cards = irc._irc_metric_cards(data, is_primary=True, optimization_elsewhere=False)
+    if level:
+        assert f"<th>Level</th><td>{level}</td>" in summary
+    else:
+        assert "<th>Level</th>" not in summary
+    assert "<th>Charge / multiplicity</th><td>unavailable</td>" in summary
+    assert "<td>-1.23456789 Eh</td>" in summary
+    note = f'<div class="metric-note">{level}</div>' if level else ""
+    assert f"-1.234568 <small>Eh</small></div>{note}</div>" in cards

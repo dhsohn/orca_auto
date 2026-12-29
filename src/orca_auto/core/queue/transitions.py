@@ -18,10 +18,9 @@ every transition that ends or interrupts a row's life:
   cannot turn a requested cancel into a resume. Orphan reconciliation
   mirrors the rule for a row whose worker is gone.
 
-Every writer goes through :func:`.store.mutate_entries` or
-:func:`.store.mutate_entry_by_id`, so lock discipline and the on-disk format
-stay defined in one place. The caller's ``accept_entry_fn`` is the whole
-generation fence: each transition adds only its own status rule.
+Every writer goes through :func:`.store.mutate_entry_by_id`, so lock discipline
+and the on-disk format stay defined in one place. The caller's
+``accept_entry_fn`` checks the generation. Each transition adds its own status rule.
 """
 
 from __future__ import annotations
@@ -42,7 +41,7 @@ from .publication import (
     REPAIRABLE_SYNC_STATES,
     queue_record_publication_lock,
 )
-from .store import mutate_entries, mutate_entry_by_id
+from .store import mutate_entry_by_id
 from .types import TERMINAL_QUEUE_STATUSES, QueueEntry, QueueStatus
 
 _MetadataUpdateFn = Callable[[QueueEntry], Mapping[str, Any] | None]
@@ -161,32 +160,29 @@ def _revoked_publication_metadata(entry: QueueEntry, *, finished_at: str) -> dic
     return metadata
 
 
-def _cancelled_pending_entry(
+def _cancelled_entry(
     entry: QueueEntry,
     *,
-    finished_at: str,
-    pending_metadata_update_fn: _MetadataUpdateFn | None,
+    metadata_update_fn: _MetadataUpdateFn | None,
 ) -> QueueEntry:
-    """Build the CANCELLED row for a pending entry.
+    """Apply the callback to the cancelled row after resolving publication ownership.
 
-    The row keeps ``cancel_requested=True`` on purpose (a pending row cancelled
-    on request), revokes any publication lease, and then merges the caller's
-    metadata callback on top of the terminal row.
+    Pending rows retain the request and revoke any publication lease. A worker
+    returning a running row has honoured the request, so it clears the flag.
     """
+    pending = entry.status == QueueStatus.PENDING
+    finished_at = now_utc_iso()
     candidate = terminal_entry(
         entry,
         status=QueueStatus.CANCELLED,
         error=None,
         finished_at=finished_at,
-        metadata=_revoked_publication_metadata(entry, finished_at=finished_at),
-        cancel_requested=True,
+        metadata=_revoked_publication_metadata(entry, finished_at=finished_at) if pending else None,
+        cancel_requested=pending,
     )
     return replace(
         candidate,
-        metadata=_merged_metadata(
-            candidate,
-            metadata_update_fn=pending_metadata_update_fn,
-        ),
+        metadata=_merged_metadata(candidate, metadata_update_fn=metadata_update_fn),
     )
 
 
@@ -208,11 +204,7 @@ def _cancel_in_one_mutation(
         if accept_entry_fn is not None and not accept_entry_fn(entry):
             return None, None
         if entry.status == QueueStatus.PENDING:
-            updated = _cancelled_pending_entry(
-                entry,
-                finished_at=now_utc_iso(),
-                pending_metadata_update_fn=pending_metadata_update_fn,
-            )
+            updated = _cancelled_entry(entry, metadata_update_fn=pending_metadata_update_fn)
         elif entry.status == QueueStatus.RUNNING:
             updated = _flagged_running_entry(entry)
         else:
@@ -259,43 +251,24 @@ def requeue_running_entry(
     cancel_metadata_update_fn: _MetadataUpdateFn | None = None,
     requeue_metadata_update: Mapping[str, Any] | None = None,
 ) -> QueueEntry | None:
-    def requeue(entries: list[QueueEntry]) -> tuple[QueueEntry | None, bool]:
-        for index, entry in enumerate(entries):
-            if (
-                entry.queue_id != queue_id
-                or entry.status != QueueStatus.RUNNING
-                or (accept_entry_fn is not None and not accept_entry_fn(entry))
-            ):
-                continue
-            if entry.cancel_requested:
-                # A cancel was requested while this entry was running. Requeueing it
-                # for resume would clear cancel_requested and let the worker dequeue
-                # and resume the very job the user cancelled. Honor the cancellation
-                # instead so the stop is terminal. Workers deliver cancellation as a
-                # SIGTERM that the run interprets as a worker-shutdown requeue, so this
-                # is the chokepoint that keeps "cancel" from turning into "resume".
-                # Clear cancel_requested: it has now been honored, so the terminal
-                # entry should not keep advertising a pending cancellation.
-                candidate = terminal_entry(entry, status=QueueStatus.CANCELLED, error=None)
-                updated = replace(
-                    candidate,
-                    metadata=_merged_metadata(
-                        candidate,
-                        metadata_update_fn=cancel_metadata_update_fn,
-                    ),
-                )
-                entries[index] = updated
-                return updated, True
+    def update(entry: QueueEntry) -> tuple[QueueEntry | None, QueueEntry | None]:
+        if entry.status != QueueStatus.RUNNING:
+            return None, None
+        if accept_entry_fn is not None and not accept_entry_fn(entry):
+            return None, None
+        if entry.cancel_requested:
+            # A worker may interpret the cancellation SIGTERM as shutdown.
+            # Requeueing would clear the request and resume a cancelled job.
+            updated = _cancelled_entry(entry, metadata_update_fn=cancel_metadata_update_fn)
+        else:
             updated = requeued_entry(
                 entry,
                 clear_error_and_cancel=True,
                 metadata_update=requeue_metadata_update,
             )
-            entries[index] = updated
-            return updated, True
-        return None, False
+        return updated, updated
 
-    return mutate_entries(root, requeue)
+    return mutate_entry_by_id(root, queue_id, update, missing_result=None)
 
 
 def _mark_status(
@@ -317,33 +290,27 @@ def _mark_status(
             # failed writer must not overwrite it; its owner can retry and take
             # the cancelled branch against the durable flag.
             return None, None
-        if entry.status in TERMINAL_QUEUE_STATUSES:
-            # Idempotent replays of the authoritative terminal status must
-            # still repair artifacts/indexes under the same generation lock.
-            # A conflicting terminal writer is rejected and can reconcile to
-            # the durable status through its explicit fallback path.
-            if entry.status != status:
-                return None, None
-            merged = _merged_metadata(
-                entry,
-                metadata_update=metadata_update,
-                metadata_update_fn=metadata_update_fn,
-            )
-            updated = terminal_entry(
-                entry,
-                status=status,
-                error=error.strip() or None,
-                finished_at=entry.finished_at,
-                metadata=merged,
-            )
-            return updated, (updated if updated != entry else None)
+        replay = entry.status in TERMINAL_QUEUE_STATUSES
+        if replay and entry.status != status:
+            # A conflicting writer must reconcile to the durable outcome.
+            return None, None
+
+        # Same-status replays still run the metadata callback under the lock
+        # to repair artifacts, but preserve the original finish time and any
+        # recorded error unless a replacement was supplied.
         merged = _merged_metadata(
             entry,
             metadata_update=metadata_update,
             metadata_update_fn=metadata_update_fn,
         )
-        updated = terminal_entry(entry, status=status, error=error, metadata=merged)
-        return updated, updated
+        updated = terminal_entry(
+            entry,
+            status=status,
+            error=(error.strip() or None) if replay else error,
+            finished_at=entry.finished_at if replay else None,
+            metadata=merged,
+        )
+        return updated, (None if replay and updated == entry else updated)
 
     return mutate_entry_by_id(root, queue_id, update, missing_result=None)
 

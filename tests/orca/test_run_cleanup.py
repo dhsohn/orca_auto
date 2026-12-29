@@ -248,6 +248,37 @@ def test_cleanup_serializes_atomic_state_publish_after_final_identity_check(
     assert current_state["status"] == "running"
 
 
+@pytest.mark.parametrize("replacement", ["missing", "directory", "symlink"])
+def test_cleanup_skips_a_directory_replaced_after_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replacement: str
+) -> None:
+    root = tmp_path / "runs"
+    job = root / "job"
+    moved = root / "moved"
+    _write_state(job, run_id="original", status="completed")
+    original = state_path(job).read_bytes()
+    real_open = run_cleanup._open_stable_reaction_dir
+
+    def open_then_replace(
+        candidate: Path, allowed_root: Path, *, expected_identity: tuple[int, int] | None
+    ) -> int:
+        fd = real_open(candidate, allowed_root, expected_identity=expected_identity)
+        assert fd is not None
+        job.rename(moved)
+        if replacement == "directory":
+            _write_state(job, run_id="replacement", status="running")
+        elif replacement == "symlink":
+            job.symlink_to(moved, target_is_directory=True)
+        return fd
+
+    monkeypatch.setattr(run_cleanup, "_open_stable_reaction_dir", open_then_replace)
+    assert run_cleanup.clear_terminal_run_states(root) == 0
+    assert state_path(moved).read_bytes() == original
+    if replacement == "directory":
+        current = load_state(job)
+        assert current is not None and current["run_id"] == "replacement"
+
+
 def test_cleanup_and_renamed_state_writer_share_pinned_directory_lock(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -416,16 +447,46 @@ def test_row_protection_drives_both_the_scan_and_the_locked_recheck(
     )
 
     assert run_cleanup._row_protection(entry) == protection
-    active, terminal, pending_replay = run_cleanup._queue_cleanup_reaction_dirs(queue_root)
+    dirs = run_cleanup._queue_cleanup_reaction_dirs(queue_root)
     resolved = str(reaction_dir.resolve())
-    assert (resolved in active, resolved in terminal, resolved in pending_replay) == (
-        protection == "active",
-        protection == "terminal",
-        protection == "pending_replay",
-    )
+    assert (resolved in dirs.protected) is (protection != "terminal")
+    assert (resolved in dirs.terminal_only) is (protection == "terminal")
     assert run_cleanup._queue_generation_blocks_state_cleanup(queue_root, resolved) is (
         protection != "terminal"
     )
+
+
+@pytest.mark.parametrize("protected_first", [False, True])
+@pytest.mark.parametrize("protected_status", ["pending", "running", "failed"])
+@pytest.mark.parametrize("state_status", ["running", "completed"])
+def test_protected_generation_keeps_shared_state_in_either_queue_order(
+    queue_root: Path, protected_first: bool, protected_status: str, state_status: str
+) -> None:
+    from orca_auto.core.queue.types import QueueStatus
+    from tests.conftest import enqueue_entry, make_queue_entry
+
+    job = queue_root / "shared"
+    _write_state(job, run_id="protected", status=state_status)
+    original = state_path(job).read_bytes()
+    terminal = make_queue_entry(queue_id="finished", reaction_dir=job, status=QueueStatus.COMPLETED)
+    protected = make_queue_entry(
+        queue_id="protected",
+        reaction_dir=job,
+        status=QueueStatus(protected_status),
+        metadata=(
+            {queue_entries.TERMINAL_REPLAY_METADATA_KEY: {"version": 1}}
+            if protected_status == "failed"
+            else None
+        ),
+    )
+    for entry in (protected, terminal) if protected_first else (terminal, protected):
+        enqueue_entry(queue_root, entry)
+
+    with patch.object(run_cleanup, "_open_stable_reaction_dir") as open_dir:
+        assert run_cleanup.clear_terminal_records(queue_root) == (1, 0, 0)
+        open_dir.assert_not_called()
+    assert state_path(job).read_bytes() == original
+    assert [row.queue_id for row in queue_adapter.list_queue(queue_root)] == ["protected"]
 
 
 def test_clear_terminal_state_preserves_active_queue_finalization_window(
@@ -602,9 +663,52 @@ def test_clear_terminal_records_keeps_state_when_same_dir_has_active_entry(
     assert state_path(reaction_dir).exists()
 
 
-def test_clear_does_not_follow_a_symlinked_logs_directory(tmp_path, monkeypatch) -> None:
-    from orca_auto.orca import run_cleanup
+def test_missing_worker_log_or_directory_is_quiet(
+    queue_root: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert not run_cleanup._remove_worker_log(queue_root, "missing")
+    (queue_root / "logs").mkdir()
+    assert not run_cleanup._remove_worker_log(queue_root, "missing")
+    assert not caplog.records
 
+
+def test_invalid_worker_log_id_is_rejected_before_open(
+    queue_root: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with patch.object(os, "open") as open_directory:
+        assert not run_cleanup._remove_worker_log(queue_root, "../q1")
+        open_directory.assert_not_called()
+    assert len(caplog.messages) == 1
+    assert "Queue id is not safe" in caplog.messages[0]
+
+
+def test_unexpected_unlink_value_error_is_not_a_log_path_error(queue_root: Path) -> None:
+    (queue_root / "logs").mkdir()
+    with (
+        patch.object(os, "unlink", side_effect=ValueError("unlink failed")),
+        pytest.raises(ValueError, match="unlink failed"),
+    ):
+        run_cleanup._remove_worker_log(queue_root, "q1")
+
+
+def test_worker_log_permission_failure_closes_directory_and_warns_once(
+    queue_root: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    log = queue_adapter.worker_log_path(queue_root, "q1")
+    log.parent.mkdir()
+    log.write_text("worker output", encoding="utf-8")
+    with patch.object(os, "unlink", side_effect=PermissionError("denied")) as unlink:
+        assert not run_cleanup._remove_worker_log(queue_root, "q1")
+
+    directory_fd = unlink.call_args.kwargs["dir_fd"]
+    unlink.assert_called_once_with("q1.log", dir_fd=directory_fd)
+    with pytest.raises(OSError):
+        os.fstat(directory_fd)
+    assert caplog.messages == ["Failed to remove worker log for q1: denied"]
+    assert log.read_text(encoding="utf-8") == "worker output"
+
+
+def test_clear_does_not_follow_a_symlinked_logs_directory(tmp_path: Path) -> None:
     runs_root = tmp_path / "runs"
     runs_root.mkdir()
     outside = tmp_path / "outside"

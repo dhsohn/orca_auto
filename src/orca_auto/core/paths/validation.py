@@ -86,10 +86,6 @@ def validate_configured_executable_path(
         raise ValueError(
             f"{label} must point to a Linux {display_name} binary, not a Windows executable."
         )
-    try:
-        candidate.resolve()
-    except (OSError, RuntimeError, ValueError):
-        raise ValueError(f"{label} must resolve to a valid Linux {display_name} binary.") from None
     missing_error = (
         f"{label} not found. Verify the path points to an existing {display_name} binary."
     )
@@ -108,11 +104,10 @@ def validate_configured_executable_path(
             not_executable_message=not_executable_error,
             access_fn=access_fn,
         )
-    except ValueError as exc:
-        if str(exc) in expected_validation_errors:
+    except (OSError, RuntimeError, ValueError) as exc:
+        # Only the caller-supplied validation messages are safe to display.
+        if isinstance(exc, ValueError) and str(exc) in expected_validation_errors:
             raise
-        raise ValueError(f"{label} must resolve to a valid Linux {display_name} binary.") from None
-    except (OSError, RuntimeError):
         raise ValueError(f"{label} must resolve to a valid Linux {display_name} binary.") from None
     resolved_text = str(resolved)
     if is_rejected_windows_path(resolved_text):
