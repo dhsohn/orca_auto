@@ -248,6 +248,37 @@ def test_cleanup_serializes_atomic_state_publish_after_final_identity_check(
     assert current_state["status"] == "running"
 
 
+@pytest.mark.parametrize("replacement", ["missing", "directory", "symlink"])
+def test_cleanup_skips_a_directory_replaced_after_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replacement: str
+) -> None:
+    root = tmp_path / "runs"
+    job = root / "job"
+    moved = root / "moved"
+    _write_state(job, run_id="original", status="completed")
+    original = state_path(job).read_bytes()
+    real_open = run_cleanup._open_stable_reaction_dir
+
+    def open_then_replace(
+        candidate: Path, allowed_root: Path, *, expected_identity: tuple[int, int] | None
+    ) -> int:
+        fd = real_open(candidate, allowed_root, expected_identity=expected_identity)
+        assert fd is not None
+        job.rename(moved)
+        if replacement == "directory":
+            _write_state(job, run_id="replacement", status="running")
+        elif replacement == "symlink":
+            job.symlink_to(moved, target_is_directory=True)
+        return fd
+
+    monkeypatch.setattr(run_cleanup, "_open_stable_reaction_dir", open_then_replace)
+    assert run_cleanup.clear_terminal_run_states(root) == 0
+    assert state_path(moved).read_bytes() == original
+    if replacement == "directory":
+        current = load_state(job)
+        assert current is not None and current["run_id"] == "replacement"
+
+
 def test_cleanup_and_renamed_state_writer_share_pinned_directory_lock(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

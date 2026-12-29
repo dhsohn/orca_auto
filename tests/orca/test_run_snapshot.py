@@ -5,7 +5,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from orca_auto.core.utils import parse_iso_utc
+from orca_auto.orca import run_snapshot
 from orca_auto.orca.run_snapshot import collect_run_snapshots
 from orca_auto.orca.state import save_state
 from orca_auto.orca.state_reading import state_path
@@ -84,6 +87,28 @@ def test_collect_run_snapshots_skips_state_symlink_that_escapes_runs_root(
     )
 
     assert collect_run_snapshots(allowed_root) == []
+
+
+def test_snapshots_reject_a_directory_replaced_by_a_link_to_the_same_inode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = tmp_path / "job"
+    moved = tmp_path / "moved"
+    job.mkdir()
+    save_state(job, {"run_id": "original", "status": "completed"})
+    assert len(collect_run_snapshots(tmp_path)) == 1
+    read = run_snapshot.load_pinned_state
+
+    def read_then_replace(fd: int) -> Any:
+        result = read(fd)
+        assert result is not None
+        job.rename(moved)
+        job.symlink_to(moved, target_is_directory=True)
+        return result
+
+    monkeypatch.setattr(run_snapshot, "load_pinned_state", read_then_replace)
+    assert collect_run_snapshots(tmp_path) == []
+    assert job.is_symlink()
 
 
 def test_collect_run_snapshots_builds_basic_snapshot_fields(tmp_path: Path) -> None:

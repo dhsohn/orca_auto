@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import logging
 import os
-import stat
 from pathlib import Path
 from typing import Literal, NamedTuple
 
@@ -20,7 +19,7 @@ from orca_auto.core.queue.persistence import load_entries
 from orca_auto.core.queue.types import QueueEntry
 from orca_auto.core.utils.lock import file_lock_at
 from orca_auto.core.utils.process_tracking import run_lock_is_held
-from orca_auto.core.utils.stable_fs import StableFsError, open_pinned_directory
+from orca_auto.core.utils.stable_fs import StableFsError, require_directory_path_identity
 
 from .queue.adapter import list_queue, worker_log_path
 from .queue.entries import (
@@ -37,6 +36,7 @@ from .run_snapshot import (
     RunSnapshot,
     collect_run_snapshots,
     load_pinned_state,
+    open_snapshot_directory,
     state_publication_identity,
 )
 from .statuses import ACTIVE_RUN_STATUS_VALUES, TERMINAL_RUN_STATUS_VALUES
@@ -153,11 +153,8 @@ def _open_stable_reaction_dir(
     ):
         return None
 
-    try:
-        directory_fd, _identity = open_pinned_directory(
-            reaction_dir, expected_identity=expected_identity
-        )
-    except (StableFsError, OSError):
+    directory_fd = open_snapshot_directory(reaction_dir, expected_identity=expected_identity)
+    if directory_fd is None:
         return None
 
     if should_exclude_from_production_runs_scan(reaction_dir, allowed_root):
@@ -190,20 +187,12 @@ def _snapshot_directory_is_current(
     if snapshot.reaction_dir_identity is None:
         return False
     try:
-        opened_stat = os.fstat(directory_fd)
-        path_stat = snapshot.reaction_dir.lstat()
-    except OSError:
-        return False
-    opened_identity = (opened_stat.st_dev, opened_stat.st_ino)
-    return bool(
-        stat.S_ISDIR(path_stat.st_mode)
-        and opened_identity == snapshot.reaction_dir_identity
-        and (path_stat.st_dev, path_stat.st_ino) == opened_identity
-        and not should_exclude_from_production_runs_scan(
-            snapshot.reaction_dir,
-            allowed_root,
+        require_directory_path_identity(
+            snapshot.reaction_dir, directory_fd, snapshot.reaction_dir_identity
         )
-    )
+    except (StableFsError, OSError):
+        return False
+    return not should_exclude_from_production_runs_scan(snapshot.reaction_dir, allowed_root)
 
 
 def clear_terminal_run_states(allowed_root: Path) -> int:
