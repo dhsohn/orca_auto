@@ -30,8 +30,7 @@ from .attempts import (
     attempt_dicts,
     attempt_report_rows,
     attempts_metric_card,
-    final_or_latest_frequency_evidence,
-    optional_final_output,
+    final_result_and_frequencies,
 )
 from .modes import summarize_vibrations, vibrational_summary_section
 from .render import (
@@ -67,14 +66,7 @@ def collect_sp_report_data(
     is_engrad = route.is_engrad
     rows = attempt_report_rows(attempts, "initial EnGrad" if is_engrad else "initial SP")
 
-    out_path = final_out_path(state)
-    result, analysis = optional_final_output(out_path)
-
-    # Characterize from the final output first so the metric cards agree with
-    # the embedded SI block; fall back to the attempt chain only when the final
-    # output has no frequency section (e.g. a failed run whose earlier attempt
-    # still carries one).
-    frequency = final_or_latest_frequency_evidence(attempts, out_path, analysis)
+    result, frequency = final_result_and_frequencies(attempts, final_out_path(state))
     analysis = frequency.analysis if frequency is not None else None
 
     # The SI block only exists for completed jobs with a parsed energy and

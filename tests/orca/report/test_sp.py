@@ -443,3 +443,31 @@ def test_sp_final_energy_note(
     note_html = f'<div class="metric-note">{note}</div>' if note else ""
     assert f"-1234.567890 <small>Eh</small></div>{note_html}</div>" in cards
     assert '<div class="metric-value">-1 / 2</div>' in cards
+
+
+@pytest.mark.parametrize(("status", "unreadable"), [("completed", False), ("failed", True)])
+def test_sp_frequency_fallback_never_supplies_final_result(
+    tmp_path: Path, status: str, unreadable: bool
+) -> None:
+    state = _job_dir(
+        tmp_path, inp_text=_FREQ_INP, out_text=sp_out_text(freq_block=True), status=status
+    )
+    retry = tmp_path / "retry.out"
+    retry.write_text(sp_out_text(freq_block=True).replace("-80.50", "-333.00"), encoding="utf-8")
+    final = tmp_path / "final.out"
+    if unreadable:
+        final.mkdir()
+    state["attempts"].extend(
+        [
+            {"index": 2, "out_path": str(retry)},
+            {"index": 3, "out_path": str(final)},
+        ]
+    )
+    state["final_result"]["last_out_path"] = str(final)
+
+    data = _sp_data(tmp_path, state)
+
+    assert data.result is None
+    assert data.si_block_text is None
+    assert data.frequency_source_note == "from attempt 2, not the final output"
+    assert data.mode_summaries[0].frequency_cm == pytest.approx(-333.0)

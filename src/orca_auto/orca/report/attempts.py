@@ -209,20 +209,22 @@ def earlier_attempt_frequency_note(attempt_index: int) -> str:
     return f"from attempt {attempt_index}, not the final output"
 
 
-def final_or_latest_frequency_evidence(
-    attempts: Sequence[Mapping[str, Any]],
-    final_output: Path | None,
-    final_analysis: FrequencyAnalysis | None,
-) -> FrequencyEvidence | None:
-    """The final output's frequency section, else the latest attempt's (Opt and SP reports)."""
-    if final_analysis is not None and final_output is not None:
-        return FrequencyEvidence(
-            final_analysis, attempt_index_for_output(attempts, final_output), True
-        )
+def final_result_and_frequencies(
+    attempts: Sequence[Mapping[str, Any]], final_output: Path | None
+) -> tuple[OrcaResult | None, FrequencyEvidence | None]:
+    """Prefer the final output for Opt and SP so their cards agree with the SI block.
+
+    Only the frequency section can fall back to an earlier attempt. Keep its
+    source so the report can label it separately from the final result.
+    """
+    result, analysis = optional_final_output(final_output)
+    if analysis is not None and final_output is not None:
+        index = attempt_index_for_output(attempts, final_output)
+        return result, FrequencyEvidence(analysis, index, True)
     analysis, index = latest_frequency_analysis(attempts)
     if analysis is None:
-        return None
-    return FrequencyEvidence(analysis, index, False)
+        return result, None
+    return result, FrequencyEvidence(analysis, index, False)
 
 
 def latest_frequency_evidence(

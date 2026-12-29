@@ -18,9 +18,8 @@ from .attempts import (
     attempt_report_rows,
     attempts_metric_card,
     earlier_attempt_frequency_note,
-    final_or_latest_frequency_evidence,
+    final_result_and_frequencies,
     latest_optimization_progress,
-    optional_final_output,
 )
 from .modes import summarize_vibrations, vibrational_summary_section
 from .render import (
@@ -83,20 +82,9 @@ def collect_opt_report_data(
         steps = tuple((step.cycle, step.energy_hartree) for step in selected.steps)
         opt_converged = selected.is_converged
 
-    # Characterize from the final output first so the card agrees with the
-    # SI block, which reads only the final output; fall back to the attempt
-    # chain only when the final output has no frequency section, and say so.
-    frequency_attempt_index: int | None = None
-    frequency_from_earlier_attempt = False
-    out_path = final_out_path(state)
-    final_result, analysis = optional_final_output(out_path)
+    final_result, frequency = final_result_and_frequencies(attempts, final_out_path(state))
     final_energy = final_result.energy_hartree if final_result is not None else None
-    frequency = final_or_latest_frequency_evidence(attempts, out_path, analysis)
     analysis = frequency.analysis if frequency is not None else None
-    if frequency is not None:
-        frequency_attempt_index = frequency.attempt_index
-        frequency_from_earlier_attempt = not frequency.from_final_output
-
     imaginary_count, summaries = summarize_vibrations(analysis)
     return OptReportData(
         header=header,
@@ -110,8 +98,8 @@ def collect_opt_report_data(
         final_energy=final_energy,
         imaginary_count=imaginary_count,
         mode_summaries=summaries,
-        frequency_attempt_index=frequency_attempt_index,
-        frequency_from_earlier_attempt=frequency_from_earlier_attempt,
+        frequency_attempt_index=frequency.attempt_index if frequency is not None else None,
+        frequency_from_earlier_attempt=frequency is not None and not frequency.from_final_output,
         constrained_ts_search=is_constrained_ts_search(route),
     )
 
