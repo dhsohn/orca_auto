@@ -374,6 +374,20 @@ def dequeue_entry_if_pending(
     return mutate_entry_by_id(root, queue_id, dequeue, missing_result=None)
 
 
+def _cancel_requested_in_snapshot(
+    entries: Sequence[QueueEntry],
+    queue_id: str,
+    accept_entry_fn: Callable[[QueueEntry], bool] | None,
+) -> bool:
+    """Queue IDs are unique in a validated snapshot, even if the generation changed."""
+    for entry in entries:
+        if entry.queue_id == queue_id:
+            if accept_entry_fn is not None and not accept_entry_fn(entry):
+                return False
+            return bool(entry.cancel_requested)
+    return False
+
+
 class QueueCancellationProbe:
     """Memoize one generation's cancellation until the canonical file changes.
 
@@ -409,12 +423,7 @@ class QueueCancellationProbe:
             return self._cancel_requested
         with queue_lock(self.root, timeout_seconds=0.0):
             entries = load_entries(self.root)
-            result = any(
-                entry.queue_id == self.queue_id
-                and self.accept_entry_fn(entry)
-                and entry.cancel_requested
-                for entry in entries
-            )
+            result = _cancel_requested_in_snapshot(entries, self.queue_id, self.accept_entry_fn)
             # Bind the value and signature under the SAME lock. A post-unlock
             # stat could label an old False with a newly committed cancellation.
             signature = self._file_signature()
@@ -431,10 +440,8 @@ def get_cancel_requested(
     accept_entry_fn: Callable[[QueueEntry], bool] | None = None,
     lock_timeout_seconds: float = 10.0,
 ) -> bool:
-    for entry in list_queue(root, lock_timeout_seconds=lock_timeout_seconds):
-        if entry.queue_id == queue_id and (accept_entry_fn is None or accept_entry_fn(entry)):
-            return bool(entry.cancel_requested)
-    return False
+    entries = list_queue(root, lock_timeout_seconds=lock_timeout_seconds)
+    return _cancel_requested_in_snapshot(entries, queue_id, accept_entry_fn)
 
 
 def update_metadata(

@@ -694,6 +694,57 @@ def test_dequeue_entry_if_pending_ignores_cancel_requested_entry(
     assert entries[0].cancel_requested is True
 
 
+@pytest.mark.parametrize(
+    ("task_id", "cancel_requested", "expected"),
+    [
+        ("original", False, False),
+        ("original", True, True),
+        ("replacement", True, False),
+    ],
+)
+def test_cancellation_reads_check_only_the_requested_id(
+    tmp_path: Path, task_id: str, cancel_requested: bool, expected: bool
+) -> None:
+    rows = [
+        _entry("other", task_id="original", cancel_requested=True),
+        _entry("target", task_id=task_id, cancel_requested=cancel_requested),
+    ]
+    _queue_file(tmp_path).write_text(json.dumps(rows), encoding="utf-8")
+    checked: list[str] = []
+
+    def accept(entry: QueueEntry) -> bool:
+        checked.append(entry.queue_id)
+        return entry.task_id == "original"
+
+    probe = store.QueueCancellationProbe(tmp_path, "target", accept_entry_fn=accept)
+    assert store.get_cancel_requested(tmp_path, "target", accept_entry_fn=accept) is expected
+    assert probe() is expected
+    assert probe() is expected
+    assert checked == ["target", "target"]
+
+
+def test_cancellation_probe_refreshes_after_replacement_and_retries_corrupt_queue(
+    tmp_path: Path,
+) -> None:
+    probe = store.QueueCancellationProbe(
+        tmp_path, "target", accept_entry_fn=lambda entry: entry.task_id == "original"
+    )
+    assert probe() is False
+    entry = persistence.entry_from_dict(_entry("target", task_id="original", cancel_requested=True))
+    persistence.save_entries(tmp_path, [entry])
+    assert probe() is True
+
+    duplicate = persistence.entry_to_dict(entry)
+    _queue_file(tmp_path).write_text(json.dumps([duplicate, duplicate]), encoding="utf-8")
+    for read in (probe, probe, lambda: store.get_cancel_requested(tmp_path, "target")):
+        with pytest.raises(store.QueueStoreCorruptError, match="duplicate queue_id"):
+            read()
+
+    persistence.save_entries(tmp_path, [replace(entry, task_id="replacement")])
+    assert probe() is False
+    assert store.get_cancel_requested(tmp_path, "target") is True
+
+
 def test_update_metadata_merges_without_changing_lifecycle_fields(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
