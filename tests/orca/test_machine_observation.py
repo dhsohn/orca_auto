@@ -14,6 +14,7 @@ from orca_auto.orca.machine_observation import (
     build_machine_observation,
     machine_code,
 )
+from tests.orca_output_helpers import sp_out_text
 
 
 def test_machine_code_caps_long_dynamic_reasons_without_losing_identity() -> None:
@@ -152,3 +153,57 @@ def test_unavailable_receipt_omits_file_details(
         "bytes": None,
         "byte_sha256": None,
     }
+
+
+@pytest.mark.parametrize("missing_provenance", [False, True])
+@pytest.mark.parametrize(
+    ("state", "reason", "outcome", "blocked_code"),
+    [
+        ("pending", "", "pending", ""),
+        ("running", "", "pending", ""),
+        ("completed", "normal_termination", "succeeded", ""),
+        ("failed", "Engine stopped", "failed", "engine-stopped"),
+        ("cancelled", "", "cancelled", "operation_not_ready"),
+        ("unknown", "???", "uncertain", "operation_not_ready"),
+    ],
+)
+def test_delivery_and_handoff_when_output_is_verified(
+    tmp_path: Path,
+    missing_provenance: bool,
+    state: str,
+    reason: str,
+    outcome: str,
+    blocked_code: str,
+) -> None:
+    (tmp_path / "job.inp").write_text(
+        "! wB97M-V def2-TZVPP CPCM(toluene)\n* xyz 0 1\nC 0 0 0\nH 0 0 1.1\n*\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "job.out").write_text(sp_out_text(), encoding="utf-8")
+    payload = {
+        "input": {"primary_path": "job.inp"},
+        "status": {"state": state, "reason": reason},
+        "engine_payload": {
+            "final_result": {"last_out_path": "job.out"},
+            "execution_provenance": {"source_inputs": ["job.inp"] if missing_provenance else []},
+        },
+    }
+
+    document = build_machine_observation(tmp_path, payload)
+    assert document["lifecycle"]["outcome"] == outcome
+    if outcome == "pending":
+        assert document["delivery"] == {"status": "pending", "codes": []}
+        assert document["handoff"] == {"status": "pending", "codes": []}
+        return
+
+    missing_code = "orca_auto/required_artifact_unavailable"
+    assert document["delivery"] == {
+        "status": "incomplete" if missing_provenance else "complete",
+        "codes": [missing_code] if missing_provenance else [],
+    }
+    if blocked_code:
+        assert document["handoff"] == {"status": "blocked", "codes": [f"orca_auto/{blocked_code}"]}
+    elif missing_provenance:
+        assert document["handoff"] == {"status": "blocked", "codes": [missing_code]}
+    else:
+        assert document["handoff"] == {"status": "ready", "codes": []}

@@ -73,6 +73,7 @@ REPORT_NOT_APPLICABLE = "not-applicable"
 REPORT_GENERATION_FAILED = "generation-failed"
 _REPORT_OUTCOMES = frozenset({REPORT_PRODUCED, REPORT_NOT_APPLICABLE, REPORT_GENERATION_FAILED})
 
+_MISSING_ARTIFACT_CODE = f"{PRODUCER_NAME}/required_artifact_unavailable"
 _CODE_TOKEN_RE = re.compile(r"[^a-z0-9._-]+")
 _MAX_CODE_LENGTH = 200
 _CODE_HASH_LENGTH = 16
@@ -396,6 +397,27 @@ def _artifact_receipts(
     return artifacts
 
 
+def _delivery(*, finished: bool, complete: bool) -> dict[str, Any]:
+    """Delivery describes required files independently of the operation outcome."""
+    if not finished:
+        return {"status": "pending", "codes": []}
+    if complete:
+        return {"status": "complete", "codes": []}
+    return {"status": "incomplete", "codes": [_MISSING_ARTIFACT_CODE]}
+
+
+def _handoff(*, finished: bool, complete: bool, outcome: str, reason: str) -> dict[str, Any]:
+    """An unsuccessful operation takes precedence over missing files."""
+    if not finished:
+        return {"status": "pending", "codes": []}
+    if outcome != "succeeded":
+        code = machine_code(PRODUCER_NAME, reason, fallback="operation_not_ready")
+        return {"status": "blocked", "codes": [code]}
+    if not complete:
+        return {"status": "blocked", "codes": [_MISSING_ARTIFACT_CODE]}
+    return {"status": "ready", "codes": []}
+
+
 def build_machine_observation(
     generation_dir: Path,
     report_payload: Mapping[str, Any],
@@ -441,26 +463,7 @@ def build_machine_observation(
         outcome = "uncertain" if science["status"] == "unknown" else "failed"
         reason = str(science["reason"])
     complete = required_delivery_complete(artifacts)
-    if phase != "finished":
-        handoff_status = "pending"
-        delivery_status = "pending"
-        handoff_codes: list[str] = []
-        delivery_codes: list[str] = []
-    else:
-        delivery_status = "complete" if complete else "incomplete"
-        delivery_codes = [] if complete else ["orca_auto/required_artifact_unavailable"]
-        if outcome == "succeeded" and complete:
-            handoff_status = "ready"
-            handoff_codes = []
-        else:
-            handoff_status = "blocked"
-            handoff_codes = [
-                machine_code(
-                    PRODUCER_NAME,
-                    reason if outcome != "succeeded" else "required_artifact_unavailable",
-                    fallback="operation_not_ready",
-                )
-            ]
+    finished = phase == "finished"
     lifecycle_codes = (
         []
         if outcome in {"pending", "succeeded"}
@@ -471,8 +474,8 @@ def build_machine_observation(
         "producer": {"name": PRODUCER_NAME, "version": __version__},
         "operation": {"id": operation_id, "kind": OPERATION_KIND},
         "lifecycle": {"phase": phase, "outcome": outcome, "codes": lifecycle_codes},
-        "handoff": {"status": handoff_status, "codes": handoff_codes},
-        "delivery": {"status": delivery_status, "codes": delivery_codes},
+        "handoff": _handoff(finished=finished, complete=complete, outcome=outcome, reason=reason),
+        "delivery": _delivery(finished=finished, complete=complete),
         "artifacts": artifacts,
         "lineage": {"trace_id": None, "upstream": []},
         "payload": {
