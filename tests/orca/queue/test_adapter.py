@@ -1161,6 +1161,7 @@ def test_orca_pending_cancel_persists_valid_replay_marker(tmp_path: Path) -> Non
 
     assert cancelled is not None
     assert cancelled.status == QueueStatus.CANCELLED
+    assert cancelled.cancel_requested is True
     [persisted] = queue_adapter.list_queue(root)
     assert persisted == cancelled
     _assert_terminal_replay_marker(

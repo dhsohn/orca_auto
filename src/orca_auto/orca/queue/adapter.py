@@ -360,6 +360,15 @@ def mark_cancelled(
     )
 
 
+# Pending cancellation and cancellation during requeue both pass an already
+# cancelled row. Only the callback is shared; it reads each row's state on use.
+_CANCELLED_CANDIDATE_REPLAY = terminal_replay_metadata_update_fn(
+    status=QueueStatus.CANCELLED,
+    error="cancel_requested",
+    allow_terminal_candidate=True,
+)
+
+
 def requeue_running_entry(
     allowed_root: Path,
     queue_id: str,
@@ -386,11 +395,7 @@ def requeue_running_entry(
                 if admission_deferral_reason is not None
                 else None
             ),
-            cancel_metadata_update_fn=terminal_replay_metadata_update_fn(
-                status=QueueStatus.CANCELLED,
-                error="cancel_requested",
-                allow_terminal_candidate=True,
-            ),
+            cancel_metadata_update_fn=_CANCELLED_CANDIDATE_REPLAY,
             accept_entry_fn=_generation_filter(expected_entry, expected_task_id),
         )
         is not None
@@ -407,11 +412,7 @@ def cancel(
     entry = _queue_transitions.request_cancel(
         allowed_root,
         queue_id,
-        pending_metadata_update_fn=terminal_replay_metadata_update_fn(
-            status=QueueStatus.CANCELLED,
-            error="cancel_requested",
-            allow_terminal_candidate=True,
-        ),
+        pending_metadata_update_fn=_CANCELLED_CANDIDATE_REPLAY,
         accept_entry_fn=_generation_filter(expected_entry),
     )
     if entry is None:
