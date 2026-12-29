@@ -218,14 +218,53 @@ def test_request_cancel_revokes_transient_publication_ownership(
         },
     )
 
-    cancelled = transitions.request_cancel(tmp_path, entry.queue_id)
+    def observe_revocation(candidate: store.QueueEntry) -> dict[str, object]:
+        assert candidate.status == QueueStatus.CANCELLED
+        assert candidate.cancel_requested is True
+        assert candidate.metadata[QUEUE_RECORD_SYNC_KEY] == QUEUE_RECORD_SYNC_ABORTED
+        assert candidate.metadata[QUEUE_RECORD_SYNC_UPDATED_AT_KEY] == candidate.finished_at
+        assert candidate.metadata[QUEUE_RECORD_SYNC_TOKEN_KEY] == ""
+        return {"observed_finish": candidate.finished_at}
+
+    cancelled = transitions.request_cancel(
+        tmp_path, entry.queue_id, pending_metadata_update_fn=observe_revocation
+    )
 
     assert cancelled is not None
+    assert cancelled.metadata["observed_finish"] == cancelled.finished_at
+    assert store.list_queue(tmp_path) == [cancelled]
     assert cancelled.status == QueueStatus.CANCELLED
     assert cancelled.metadata[QUEUE_RECORD_SYNC_KEY] == QUEUE_RECORD_SYNC_ABORTED
     assert cancelled.metadata[QUEUE_RECORD_SYNC_OWNER_PID_KEY] == 0
     assert cancelled.metadata[QUEUE_RECORD_SYNC_OWNER_START_KEY] == ""
     assert cancelled.metadata[QUEUE_RECORD_SYNC_TOKEN_KEY] == ""
+
+
+@pytest.mark.parametrize("status", list(QueueStatus))
+def test_requeue_rejected_row_skips_metadata_and_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: QueueStatus
+) -> None:
+    _install_deterministic_helpers(monkeypatch)
+    rows = [
+        _entry("other", status=QueueStatus.RUNNING),
+        _entry("target", status=status, cancel_requested=True),
+    ]
+    _queue_file(tmp_path).write_text(json.dumps(rows), encoding="utf-8")
+    checked: list[str] = []
+
+    def reject(candidate: store.QueueEntry) -> bool:
+        checked.append(candidate.queue_id)
+        return False
+
+    monkeypatch.setattr(store, "save_entries", lambda *_: pytest.fail("unexpected queue write"))
+    result = transitions.requeue_running_entry(
+        tmp_path,
+        "target",
+        accept_entry_fn=reject,
+        cancel_metadata_update_fn=lambda _: pytest.fail("unexpected cancellation"),
+    )
+    assert result is None
+    assert checked == (["target"] if status == QueueStatus.RUNNING else [])
 
 
 def test_requeue_running_entry_returns_running_entry_to_pending(
