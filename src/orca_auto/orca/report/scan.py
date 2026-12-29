@@ -27,7 +27,7 @@ from .attempts import (
     parse_attempt_output,
     with_details,
 )
-from .modes import vibrational_summary_section
+from .modes import attempt_frequency_card, vibrational_summary_section
 from .render import (
     ChartSeries,
     ReportComponent,
@@ -172,15 +172,7 @@ def _metric_cards(data: ScanReportData, *, is_primary: bool, irc_present: bool) 
             )
         )
     if not irc_present and data.imaginary_count is not None:
-        cards.append(
-            metric_card(
-                "Imaginary frequencies",
-                str(data.imaginary_count),
-                f"from attempt {data.frequency_attempt_index}"
-                if data.frequency_attempt_index is not None
-                else "",
-            )
-        )
+        cards.append(attempt_frequency_card(data.imaginary_count, data.frequency_attempt_index))
     if is_primary:
         cards.append(attempts_metric_card(data.attempts, data.header.total_duration_text))
     return "".join(cards)

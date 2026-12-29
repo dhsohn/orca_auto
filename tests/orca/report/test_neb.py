@@ -147,6 +147,8 @@ def test_neb_report_decodes_each_attempt_output_once(
     assert data.ts_steps == ((1, -343.999), (2, -343.99864))
     assert data.imaginary_count == 1
     assert data.frequency_attempt_index == (2 if tail == "freq" else 1)
+    component = neb.neb_report_component(data, is_primary=True, irc_present=False)
+    assert f"from attempt {data.frequency_attempt_index}</div>" in component.metrics_html
     assert observed_reads == expected_reads
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +9,7 @@ import pytest
 from orca_auto.orca.evidence import parsed_frequency_analysis
 from orca_auto.orca.report.composer import collect_html_report_parts
 from orca_auto.orca.report.publication import write_job_html_report, write_report_files
+from orca_auto.orca.report.scan import scan_report_component
 from tests.engine_artifact_helpers import bind_report_generation, report_generation_target
 from tests.orca_output_helpers import (
     COORDS_BLOCK,
@@ -307,3 +309,36 @@ def test_repeated_scan_does_not_create_an_interior_barrier(tmp_path: Path) -> No
     assert parts and parts.scan
     assert len(parts.scan.segments) == 2
     assert parts.scan.forward_barrier_kcal is None
+
+
+@pytest.mark.parametrize(
+    ("count", "attempt", "irc_present", "expected_note"),
+    [
+        (0, 0, False, "from attempt 0"),
+        (2, None, False, ""),
+        (None, 1, False, None),
+        (1, 1, True, None),
+    ],
+)
+def test_scan_frequency_card_tracks_source_and_defers_to_irc(
+    tmp_path: Path,
+    count: int | None,
+    attempt: int | None,
+    irc_present: bool,
+    expected_note: str | None,
+) -> None:
+    write_scan_inp(tmp_path / "rxn.inp")
+    out_path = tmp_path / "rxn.out"
+    write_scan_out(out_path)
+    parts = collect_html_report_parts(tmp_path, _state(tmp_path, out_path))
+    assert parts is not None and parts.scan is not None
+    data = replace(parts.scan, imaginary_count=count, frequency_attempt_index=attempt)
+    component = scan_report_component(data, is_primary=False, irc_present=irc_present)
+    label = '<div class="metric-label">Imaginary frequencies</div>'
+    if expected_note is None:
+        assert label not in component.metrics_html
+    else:
+        note = f'<div class="metric-note">{expected_note}</div>' if expected_note else ""
+        assert (
+            f'{label}<div class="metric-value">{count}</div>{note}</div>' in component.metrics_html
+        )

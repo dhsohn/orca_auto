@@ -5,6 +5,12 @@ from __future__ import annotations
 import html
 
 from ..frequencies import ModeSummary
+from .render import metric_card
+
+
+def attempt_frequency_card(imaginary_count: int, attempt_index: int | None) -> str:
+    note = f"from attempt {attempt_index}" if attempt_index is not None else ""
+    return metric_card("Imaginary frequencies", str(imaginary_count), note)
 
 
 def vibrational_summary_section(
