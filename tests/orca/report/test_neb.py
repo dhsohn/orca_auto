@@ -352,3 +352,14 @@ def test_refined_neb_candidate_cannot_inherit_a_previous_attempt_hessian(tmp_pat
     assert data.imaginary_count is None
     assert data.frequency_attempt_index is None
     assert data.mode_summaries == ()
+
+
+def test_unconverged_trace_is_not_published_as_final_ts_energy(tmp_path: Path) -> None:
+    write_neb_inp(tmp_path / "rxn.inp")
+    out = tmp_path / "rxn.out"
+    out.write_text(
+        "Geometry Optimization Cycle 1\nFINAL SINGLE POINT ENERGY -2 (SCF not fully converged!)\nTHE OPTIMIZATION HAS CONVERGED\n"
+    )
+    data = _neb_data(tmp_path, _state(tmp_path, out))
+    assert data.ts_steps == ((1, -2.0),)
+    assert data.final_energy is None

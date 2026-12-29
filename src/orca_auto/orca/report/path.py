@@ -10,6 +10,7 @@ report modules keep the driver-specific regexes, settings loops, and cards.
 from __future__ import annotations
 
 import html
+import math
 import re
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
@@ -79,7 +80,7 @@ def parse_path_summary(
     """Rows of the last path summary in ``text``; a later summary replaces an earlier one."""
     points: list[P] = []
     in_summary = False
-    for line in text.splitlines():
+    for line in text.split("\n"):
         if header_re.search(line):
             in_summary = True
             points = []
@@ -88,8 +89,20 @@ def parse_path_summary(
             continue
         match = row_re.match(line)
         if match is None:
-            if points and not line.strip():
+            # A broken measurement would silently join non-adjacent points or
+            # replace an endpoint. A later complete summary can still recover.
+            if re.match(
+                r"^\s*(?:TS|[-+]?\d+)\s+(?:[-+]?(?:nan|inf(?:inity)?)|\*{2,}|[-+]?\d)", line, re.I
+            ):
+                points.clear()
                 in_summary = False
+            elif points and not line.strip():
+                in_summary = False
+            continue
+        measurements = tuple(float(match.group(i)) for i in range(2, 6))
+        if not all(map(math.isfinite, measurements)):
+            points.clear()
+            in_summary = False
             continue
         label = match.group(1).upper()
         points.append(
@@ -97,10 +110,10 @@ def parse_path_summary(
                 label=label,
                 order=len(points),
                 position=None if label == "TS" else int(label),
-                energy_hartree=float(match.group(2)),
-                relative_kcal=float(match.group(3)),
-                max_gradient=float(match.group(4)),
-                rms_gradient=float(match.group(5)),
+                energy_hartree=measurements[0],
+                relative_kcal=measurements[1],
+                max_gradient=measurements[2],
+                rms_gradient=measurements[3],
                 marker=(match.group(6) or "").upper(),
             )
         )
@@ -122,7 +135,7 @@ def iter_phase_table_rows(
     """
     phase = ""
     table_started = False
-    for line in text.splitlines():
+    for line in text.split("\n"):
         new_phase = phase_of_line(line)
         if new_phase is not None:
             phase = new_phase
@@ -138,7 +151,10 @@ def iter_phase_table_rows(
         if match is None:
             continue
         table_started = True
-        yield phase, match
+        if all(
+            math.isfinite(float(token)) for token in line.split() if re.fullmatch(_NUMBER, token)
+        ):
+            yield phase, match
 
 
 def attempt_detail_text(path_points: Sequence[PathPoint], *parts: str) -> str:

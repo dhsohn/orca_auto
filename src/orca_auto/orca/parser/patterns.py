@@ -18,9 +18,10 @@ _INPUT_LINE_RE = re.compile(r"^(?:\s*\|\s*\d+>\s*)?!(?!!)\s*(.+)$", re.MULTILINE
 # floating-point syntax including Fortran D exponents, and the line anchors
 # reject the phrase embedded mid-line as well as malformed number fragments
 # that float() would crash on.
+ORCA_NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][-+]?\d+)?"
 FINAL_SINGLE_POINT_ENERGY_PATTERN = (
     r"(?m)^[ \t]*FINAL SINGLE POINT ENERGY[ \t]+"
-    r"([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][-+]?\d+)?)"
+    rf"({ORCA_NUMBER})"
     r"[ \t]*(\([^)\r\n]*\))?[ \t]*\r?$"
 )
 FINAL_SINGLE_POINT_ENERGY_RE = re.compile(FINAL_SINGLE_POINT_ENERGY_PATTERN)
@@ -38,12 +39,18 @@ def final_single_point_energy_value(text: str) -> float:
     return value
 
 
-# Thermodynamics
-ENTHALPY_RE = re.compile(r"Total (?:E|e)nthalpy\s*\.{3,}\s*([-\d.]+)\s*Eh")
-GIBBS_RE = re.compile(r"Final Gibbs free energy\s*\.{3,}\s*([-\d.]+)\s*Eh")
-ZPE_RE = re.compile(r"Zero point energy\s*\.{3,}\s*([-\d.]+)\s*Eh")
-GIBBS_CORRECTION_RE = re.compile(r"G-E\(el\)\s*\.{3,}\s*([-\d.]+)\s*Eh")
-THERMO_TEMPERATURE_RE = re.compile(r"THERMOCHEMISTRY AT\s+([\d.]+)\s*K")
+# Thermodynamic measurements belong to one line. Never match diagnostic prose.
+def _thermo_energy(label: str) -> re.Pattern[str]:
+    return re.compile(rf"^[ \t]*{label}[ \t]*\.{{3,}}[ \t]*({ORCA_NUMBER})[ \t]*Eh\b", re.MULTILINE)
+
+
+ENTHALPY_RE = _thermo_energy(r"Total [Ee]nthalpy")
+GIBBS_RE = _thermo_energy("Final Gibbs free energy")
+ZPE_RE = _thermo_energy("Zero point energy")
+GIBBS_CORRECTION_RE = _thermo_energy(r"G-E\(el\)")
+THERMO_TEMPERATURE_RE = re.compile(
+    r"^[ \t]*THERMOCHEMISTRY AT[ \t]+([\d.]+)[ \t]*K\b", re.MULTILINE
+)
 
 # Program header: "Program Version 5.0.4 -  RELEASE  -"
 _PROGRAM_VERSION_RE = re.compile(r"Program Version\s+([\w.]+)")

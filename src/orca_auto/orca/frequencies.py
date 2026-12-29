@@ -34,6 +34,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from .output_status import (
+    engine_start,
     is_execution_output_line,
     iter_output_lines,
     optimization_convergence_line,
@@ -61,7 +62,7 @@ _COORDS_HEADER = "CARTESIAN COORDINATES (ANGSTROEM)"
 # the line start, whitespace, or the mode index's colon (``   6:  -412.34 cm**-1``).
 # This is the rule the completion analyzer has always verified a TS by; it
 # also accepts the numbered form ORCA prints.
-FREQUENCY_VALUE_RE = re.compile(r"(?:^|[\s:])(-?\d+(?:\.\d+)?)\s*cm\*\*-1", re.IGNORECASE)
+FREQUENCY_VALUE_RE = re.compile(r"(?:^|[\s:])(-?\d+(?:\.\d+)?)\s*cm\*\*-1(?=\s|$)", re.IGNORECASE)
 # Compared in lower case: a line in a frequency section that prints this unit
 # more often than it holds supported values (``NaN cm**-1``, ``Inf cm**-1``)
 # invalidates the whole section instead of truncating it.
@@ -76,10 +77,17 @@ class FrequencyAnalysis:
     frequencies: tuple[float, ...]
     mode_matrix: dict[int, dict[int, float]]
     atoms: tuple[tuple[str, float, float, float], ...]
+    first_mode: int = 0
 
     def mode_vector(self, mode_index: int) -> list[float]:
         n_rows = 3 * len(self.atoms)
-        return [self.mode_matrix.get(row, {}).get(mode_index, 0.0) for row in range(n_rows)]
+        if len(self.mode_matrix) != n_rows:
+            return []
+        try:
+            vector = [self.mode_matrix[row][mode_index] for row in range(n_rows)]
+        except KeyError:
+            return []
+        return vector if all(map(math.isfinite, vector)) else []
 
     def imaginary_count(self) -> int:
         """Number of modes below ``-IMAGINARY_FREQ_THRESHOLD_CM1``; the published Nimag."""
@@ -189,7 +197,7 @@ def scan_frequency_sections(
     started = False
     current_freqs: list[float] = []
     current_invalid = False
-    previous_index: int | None = None
+    first_mode: int | None = None
     refinement = _Refinement()
     current_modes: dict[int, dict[int, float]] = {}
     current_cols: list[int] = []
@@ -214,6 +222,13 @@ def scan_frequency_sections(
             continue
         stripped = line.strip()
         upper = stripped.upper()
+        if engine_start(line):
+            close_section()
+            freqs = None
+            modes = None
+            coords = None
+            refinement.active = seen = False
+            continue
         if upper.startswith(_FINAL_ENERGY_HEADER):
             # A later final energy supersedes every frequency block before it;
             # the final geometry's coordinates are printed before this line and
@@ -233,16 +248,18 @@ def scan_frequency_sections(
             close_section()
             section, current_freqs, current_invalid = "freq", [], False
             modes = None
-            previous_index = None
+            first_mode = None
             seen = True
             continue
         if upper == _MODES_HEADER:
             close_section()
+            modes = None
             if include_modes_and_geometry:
                 section, current_modes, current_cols = "modes", {}, []
             continue
         if upper.startswith(_COORDS_HEADER):
             close_section()
+            coords = None
             if include_modes_and_geometry:
                 section, current_coords = "coords", []
             continue
@@ -256,12 +273,15 @@ def scan_frequency_sections(
                 except ValueError:
                     current_invalid = True
                 else:
-                    current_invalid = not values or (
-                        previous_index is not None and number != previous_index + 1
+                    if not current_freqs:
+                        first_mode = number
+                    current_invalid = (
+                        len(values) != 1
+                        or first_mode is None
+                        or number != first_mode + len(current_freqs)
                     )
-                    previous_index = number
-            elif values:
-                previous_index = None
+            elif values and first_mode is not None:
+                current_invalid = True
             if (
                 current_invalid
                 or line.lower().count(_FREQUENCY_UNIT) > len(values)
@@ -287,6 +307,9 @@ def scan_frequency_sections(
                     )
                 )
                 started = True
+            elif stripped and (started or set(stripped) != {"-"}):
+                current_coords.clear()
+                close_section()
             elif started:
                 close_section()
         elif section == "modes":
@@ -306,6 +329,7 @@ def scan_frequency_sections(
             frequencies=tuple(freqs),
             mode_matrix=modes or {},
             atoms=tuple(coords or []),
+            first_mode=first_mode or 0,
         ),
         seen=seen,
     )
@@ -361,15 +385,16 @@ def mode_summaries(
         chosen = [] if lowest_real is None else [lowest_real]
 
     summaries = []
-    for mode_index in chosen:
+    for offset in chosen:
+        mode_index = analysis.first_mode + offset
         vector = analysis.mode_vector(mode_index)
         if not any(vector):
             continue
         summaries.append(
             ModeSummary(
                 mode_index=mode_index,
-                frequency_cm=analysis.frequencies[mode_index],
-                imaginary=is_imaginary_frequency(analysis.frequencies[mode_index]),
+                frequency_cm=analysis.frequencies[offset],
+                imaginary=is_imaginary_frequency(analysis.frequencies[offset]),
                 top_atoms=_top_atom_displacements(analysis, vector),
                 scan_alignment=_pair_alignment(analysis, vector, alignment_pair),
             )
@@ -413,7 +438,7 @@ def _pair_alignment(
     if alignment_pair is None:
         return None
     i, j = alignment_pair
-    if max(i, j) >= len(analysis.atoms) or 3 * max(i, j) + 2 >= len(vector):
+    if min(i, j) < 0 or max(i, j) >= len(analysis.atoms) or 3 * max(i, j) + 2 >= len(vector):
         return None
     ri = analysis.atoms[i][1:]
     rj = analysis.atoms[j][1:]
@@ -424,4 +449,7 @@ def _pair_alignment(
     displacements = _atom_displacement_vectors(vector)
     relative = [a - b for a, b in zip(displacements[i], displacements[j], strict=True)]
     projection = abs(sum(r * b / bond_norm for r, b in zip(relative, bond, strict=True)))
+    norm = math.hypot(*vector)
+    if not norm or not all(map(math.isfinite, (norm, projection, bond_norm))):
+        return None
     return min(1.0, projection / math.sqrt(2.0))

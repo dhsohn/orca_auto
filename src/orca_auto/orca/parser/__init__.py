@@ -6,12 +6,17 @@ and coordinates from ORCA calculation results.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 
 from ..frequencies import final_hessian_text
 from ..orca_chemistry import build_formula as _build_formula
-from ..output_status import iter_output_lines, last_optimization_convergence
+from ..output_status import (
+    final_engine_text,
+    iter_output_lines,
+    last_optimization_convergence,
+)
 from .extractors import (
     AtomRow,
 )
@@ -101,6 +106,7 @@ class OrcaResult:
 
 def parse_orca_output_text(text: str, *, source_path: str) -> OrcaResult:
     """Parse decoded ORCA output while retaining its source-file provenance."""
+    text = final_engine_text(text)
     result = OrcaResult(source_path=source_path)
 
     final_energy = _last_final_energy_match(text)
@@ -206,24 +212,32 @@ def _final_stage_text(
 def _populate_thermodynamics(result: OrcaResult, stage_text: str | None) -> None:
     if stage_text is None:
         return
-    enthalpy_match = ENTHALPY_RE.search(stage_text)
-    if enthalpy_match:
-        result.enthalpy = float(enthalpy_match.group(1))
-    gibbs_match = GIBBS_RE.search(stage_text)
-    if gibbs_match:
-        result.gibbs_energy = float(gibbs_match.group(1))
-    zpe_match = ZPE_RE.search(stage_text)
-    if zpe_match:
-        result.zpe_correction = float(zpe_match.group(1))
-    correction_match = GIBBS_CORRECTION_RE.search(stage_text)
-    if correction_match:
-        result.gibbs_correction = float(correction_match.group(1))
-    elif result.gibbs_energy is not None and result.energy_hartree is not None:
-        # Outputs without a literal "G-E(el)" line still define the correction
-        # exactly: both values refer to the final geometry, so their difference
-        # IS G - E(el). Without this fallback an SP//opt workflow would
-        # silently omit its composite G.
-        result.gibbs_correction = result.gibbs_energy - result.energy_hartree
-    temperature_match = THERMO_TEMPERATURE_RE.search(stage_text)
-    if temperature_match:
-        result.thermo_temperature_k = float(temperature_match.group(1))
+    # Multiple temperature blocks can follow one Hessian. Keep the first,
+    # including its omissions, without borrowing fields from the next block.
+    headers = re.finditer(r"(?m)^[ \t]*THERMOCHEMISTRY AT\b", stage_text)
+    first = next(headers, None)
+    second = next(headers, None)
+    block = stage_text[first.start() if first else 0 : second.start() if second else None]
+
+    def measurement(pattern: re.Pattern[str]) -> float | None:
+        match = pattern.search(block)
+        if match is None:
+            return None
+        try:
+            return final_single_point_energy_value(match.group(1))
+        except ValueError:
+            return None
+
+    result.thermo_temperature_k = measurement(THERMO_TEMPERATURE_RE)
+    result.enthalpy = measurement(ENTHALPY_RE)
+    result.gibbs_energy = measurement(GIBBS_RE)
+    result.zpe_correction = measurement(ZPE_RE)
+    result.gibbs_correction = measurement(GIBBS_CORRECTION_RE)
+    if (
+        result.gibbs_correction is None
+        and result.gibbs_energy is not None
+        and result.energy_hartree is not None
+    ):
+        correction = result.gibbs_energy - result.energy_hartree
+        if math.isfinite(correction):
+            result.gibbs_correction = correction

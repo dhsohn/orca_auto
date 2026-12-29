@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator, Sequence
 
 from ..input_syntax import orca_line_tokens
+from ..output_status import is_execution_output_line
 from .patterns import (
     _ATOM_COUNT_RE,
     _BASIS_KEYWORDS,
@@ -39,35 +41,30 @@ def _strip_input_comments(line: str) -> str:
 
 
 def parse_optimization_cycles(text: str) -> Iterator[tuple[int, float | None, str]]:
-    """Yield each cycle's number, last finite energy, and convergence text.
-
-    Keep headers without valid energies so callers can distinguish an unfinished
-    cycle from output with no optimization cycles.
-    """
-    cycle_positions = [
-        (match.start(), int(match.group(1))) for match in _OPT_CYCLE_RE.finditer(text)
-    ]
-    if not cycle_positions:
-        return
-
-    energy_positions = []
-    for energy_match in FINAL_SINGLE_POINT_ENERGY_RE.finditer(text):
-        try:
-            energy_positions.append(
-                (energy_match.start(), final_single_point_energy_value(energy_match.group(1)))
-            )
-        except ValueError:
+    """Yield diagnostic histories, retaining the last finite value even for failed SCFs."""
+    start: int | None = None
+    number = 0
+    energy: float | None = None
+    for match in re.finditer(r"[^\r\n]+", text):
+        line = match.group()
+        if not is_execution_output_line(line):
             continue
-
-    for position, (cycle_start, cycle_num) in enumerate(cycle_positions):
-        cycle_end = (
-            cycle_positions[position + 1][0] if position + 1 < len(cycle_positions) else len(text)
-        )
-        energy = None
-        for energy_position, energy_value in energy_positions:
-            if cycle_start <= energy_position < cycle_end:
-                energy = energy_value
-        yield cycle_num, energy, text[cycle_start:cycle_end]
+        if start is not None and line.lstrip().upper().startswith("FINAL SINGLE POINT ENERGY"):
+            value = FINAL_SINGLE_POINT_ENERGY_RE.fullmatch(line)
+            if value:
+                try:
+                    energy = final_single_point_energy_value(value.group(1))
+                except ValueError:
+                    pass
+        for cycle in _OPT_CYCLE_RE.finditer(line):
+            position = match.start() + cycle.start()
+            if start is not None:
+                yield number, energy, text[start:position]
+            start = position
+            number = int(cycle.group(1))
+            energy = None
+    if start is not None:
+        yield number, energy, text[start:]
 
 
 def parse_input_line(text: str) -> tuple[str, str, list[str]]:

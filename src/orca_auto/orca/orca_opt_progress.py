@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .orca_chemistry import build_formula
-from .output_status import iter_output_lines, last_optimization_convergence
+from .output_status import final_engine_text, iter_output_lines, last_optimization_convergence
 from .parser.extractors import (
     parse_coordinates,
     parse_input_line,
@@ -36,6 +36,7 @@ class OptProgress:
 def parse_opt_progress_text(text: str, *, source_path: str) -> OptProgress:
     """Extract optimization progress from already-decoded output text."""
 
+    text = final_engine_text(text)
     method, basis_set, _ = parse_input_line(text)
     elements = [atom[0] for atom in parse_coordinates(text)]
     formula = build_formula(elements)

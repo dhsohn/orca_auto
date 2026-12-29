@@ -3,6 +3,22 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Iterator
 
+_ENGINE_START = re.compile(r"^[ \t]*\*[ \t]+O[ \t]+R[ \t]+C[ \t]+A[ \t]+\*[ \t]*$", re.MULTILINE)
+
+
+def engine_start(line: str) -> bool:
+    return _ENGINE_START.fullmatch(line.rstrip("\r\n")) is not None
+
+
+def final_engine_text(text: str) -> str:
+    """Isolate the last independent engine invocation, preserving ordinary job stages."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    start = 0
+    for banner in _ENGINE_START.finditer(text):
+        start = banner.start()
+    return text[start:]
+
+
 NORMAL_TERMINATION_NEEDLES: tuple[str, ...] = ("ORCA TERMINATED NORMALLY",)
 
 ERROR_TERMINATION_NEEDLES: tuple[str, ...] = (

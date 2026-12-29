@@ -79,7 +79,9 @@ def collect_scan_report_data(
         for row, points in zip(rows, surfaces, strict=True)
         if points
     )
-    forward_energies = [point.energy for segment in segments for point in segment.points]
+    # An independent retry can repeat the scan from its beginning. Never
+    # invent a barrier by crossing an unverified attempt boundary.
+    forward_energies = [point.energy for point in segments[-1].points] if segments else []
 
     forward_barrier = scan_profile_interior_barrier_kcal(forward_energies)
     forward_drop = (
@@ -151,13 +153,14 @@ def _scan_range_html(spec: ScanCoordinateSpec | None) -> str:
 
 def _metric_cards(data: ScanReportData, *, is_primary: bool, irc_present: bool) -> str:
     cards = []
+    source = f" (attempt {data.segments[-1].attempt_index})" if len(data.segments) > 1 else ""
     if data.forward_barrier_kcal is not None:
         barrier_note = "prominence over the shallower flank"
         cards.append(
             metric_card(
                 "Interior barrier",
                 f"{data.forward_barrier_kcal:.2f} <small>kcal/mol</small>",
-                barrier_note,
+                barrier_note + source,
             )
         )
     if data.forward_drop_kcal is not None:
@@ -165,7 +168,7 @@ def _metric_cards(data: ScanReportData, *, is_primary: bool, irc_present: bool) 
             metric_card(
                 "Profile span",
                 f"{data.forward_drop_kcal:+.1f} <small>kcal/mol</small>",
-                "endpoint relative to scan start",
+                "endpoint relative to scan start" + source,
             )
         )
     if not irc_present and data.imaginary_count is not None:

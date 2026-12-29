@@ -26,12 +26,6 @@ def xyzfile_input_path(lines: InputSource, inp_dir: Path) -> str:
     return _resolve_artifact_path(block.reference, inp_dir)
 
 
-def _path_text(value: str | Path | None) -> str:
-    if value is None:
-        return ""
-    return str(value).strip()
-
-
 def _resolve_artifact_path(path_value: str, base_dir: Path | None) -> str:
     text = path_value.strip()
     if not text:

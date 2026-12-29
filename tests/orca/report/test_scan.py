@@ -295,3 +295,15 @@ def test_write_report_files_skips_html_and_removes_stale_for_md(
 
     assert "report_html" not in reports
     assert not stale.exists()
+
+
+def test_repeated_scan_does_not_create_an_interior_barrier(tmp_path: Path) -> None:
+    write_scan_inp(tmp_path / "rxn.inp")
+    out = tmp_path / "rxn.out"
+    out.write_text("THE CALCULATED SURFACE USING THE 'ACTUAL ENERGY'\n1.0 -100.0\n2.0 -99.99\n")
+    state = _state(tmp_path, out)
+    state["attempts"].append({"index": 2, "out_path": str(out)})
+    parts = collect_html_report_parts(tmp_path, state)
+    assert parts and parts.scan
+    assert len(parts.scan.segments) == 2
+    assert parts.scan.forward_barrier_kcal is None

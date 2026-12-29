@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -10,10 +9,13 @@ from pathlib import Path
 
 from .input_blocks import scan_coordinate_rows
 from .input_syntax import input_file_lines
+from .output_status import engine_start, is_execution_output_line
 from .parser import KCAL_PER_HARTREE
 from .parser.io import open_orca_text
+from .parser.patterns import ORCA_NUMBER, final_single_point_energy_value
 
 _FLOAT_RE = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][-+]?\d+)?")
+_SURFACE_NUMBER_RE = re.compile(ORCA_NUMBER)
 _SIMPLE_SCAN_COORD_LINE_RE = re.compile(
     rf"^(?P<prefix>\s*\S+(?:\s+\d+)+\s*=\s*)"
     rf"(?P<start>{_FLOAT_RE.pattern})(?P<sep1>\s*,\s*)"
@@ -76,7 +78,7 @@ _SPOILED_NUMBER_RE = re.compile(r"[-+]?(?:\*{2,}|nan|inf(?:inity)?)", re.IGNOREC
 # blank is a literal separator or the energy field's own padding, so an
 # overflowed energy can leave `1.86000000***************`: a single token.
 _SURFACE_ROW_PIECE_RE = re.compile(
-    rf"(?P<blank>\s+)|(?P<number>{_FLOAT_RE.pattern})|(?P<spoiled>{_SPOILED_NUMBER_RE.pattern})",
+    rf"(?P<blank>\s+)|(?P<number>{_SURFACE_NUMBER_RE.pattern})|(?P<spoiled>{_SPOILED_NUMBER_RE.pattern})",
     re.IGNORECASE,
 )
 
@@ -112,7 +114,7 @@ def parse_scan_actual_surface(out_path: Path) -> list[ScanSurfacePoint]:
     """Points of the relaxed-scan table computed with the actual energy.
 
     A row is one or more scan coordinates followed by a total energy in Eh,
-    which is negative and finite for every real molecule. Every row must be as
+    which must be finite even at strongly repulsive geometries. Every row must be as
     wide as the table, and rows of any other width are refused; the table ends
     at the SCF energy table or at the first later section marker. Anything else
     is a non-row and is refused rather than read as a point.
@@ -135,30 +137,38 @@ def parse_scan_actual_surface(out_path: Path) -> list[ScanSurfacePoint]:
         # Decoded by the parser's rule so the table matches the verdict's text.
         with open_orca_text(out_path) as handle:
             for line in handle:
+                if not is_execution_output_line(line):
+                    continue
                 upper = line.upper()
-                if "THE CALCULATED SURFACE USING THE 'ACTUAL ENERGY'" in upper:
-                    in_actual_surface = True
+                header = "THE CALCULATED SURFACE USING THE 'ACTUAL ENERGY'" in upper
+                if header or engine_start(line):
+                    candidates.clear()
+                    valid_widths.clear()
+                    row_number = 0
+                    first_row_width = None
+                    in_actual_surface = header
                     continue
                 if not in_actual_surface:
                     continue
                 if any(marker in upper for marker in _SURFACE_SECTION_END_MARKERS):
-                    break
+                    in_actual_surface = False
+                    continue
                 if _is_spoiled_surface_row(line):
                     row_number += 1
                     continue
-                values = [float(match.group(0)) for match in _FLOAT_RE.finditer(line)]
-                if len(values) < 2:
+                tokens = line.split()
+                if not all(_SURFACE_NUMBER_RE.fullmatch(token) for token in tokens):
+                    continue
+                if len(tokens) < 2:
                     continue
                 row_number += 1
                 if first_row_width is None:
-                    first_row_width = len(values)
-                energy = values[-1]
-                if (
-                    not math.isfinite(energy)
-                    or energy >= 0.0
-                    or not all(math.isfinite(value) for value in values[:-1])
-                ):
+                    first_row_width = len(tokens)
+                try:
+                    values = [final_single_point_energy_value(token) for token in tokens]
+                except ValueError:
                     continue
+                energy = values[-1]
                 valid_widths[len(values)] = valid_widths.get(len(values), 0) + 1
                 candidates.append(
                     ScanSurfacePoint(
@@ -172,8 +182,6 @@ def parse_scan_actual_surface(out_path: Path) -> list[ScanSurfacePoint]:
     if not candidates:
         return []
     if first_row_width is not None and first_row_width in valid_widths:
-        # The first row's width still wins whenever any valid row shares it, so
-        # this rule only ever adds rows the old one refused.
         row_width = first_row_width
     else:
         # No valid row is as wide as the first one, which is how a malformed

@@ -7,7 +7,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, TypeVar, cast
 
@@ -253,11 +253,17 @@ _parsed_output_cache = _ParsedOutputCache(_PARSED_OUTPUT_CACHE_SIZE)
 def _parse_output_text(
     text: str, out_path_text: str, derive: Callable[[str], object] | None
 ) -> _ParsedOutput:
+    result = parse_orca_output_text(text, source_path=out_path_text)
+    analysis = parse_frequency_analysis_text(text)
+    if (
+        analysis is not None
+        and analysis.mode_matrix
+        and analysis.atoms != tuple(result.coordinates)
+    ):
+        # Never label displacements with a partial or differently ordered table.
+        analysis = replace(analysis, mode_matrix={})
     snapshot = _ParsedOutput(
-        final_output=(
-            parse_orca_output_text(text, source_path=out_path_text),
-            parse_frequency_analysis_text(text),
-        ),
+        final_output=(result, analysis),
         optimization=parse_opt_progress_text(text, source_path=out_path_text),
     )
     if derive is not None:
