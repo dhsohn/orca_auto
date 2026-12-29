@@ -312,24 +312,11 @@ def _reconcile_entry(
             state = dict(committed)
             run_status = str(state["status"])
 
-    if state is not None and run_status == RunStatus.COMPLETED.value:
-        updated = _apply_state_terminal(
-            entry,
-            state,
-            status=QueueStatus.COMPLETED.value,
-            default_error=None,
-        )
-        logger.info("Reconciled orphaned entry %s -> completed", queue_id)
-        return updated
-
-    if state is not None and run_status == RunStatus.FAILED.value:
-        updated = _apply_state_terminal(
-            entry,
-            state,
-            status=QueueStatus.FAILED.value,
-            default_error="orphaned_worker_crash",
-        )
-        logger.info("Reconciled orphaned entry %s -> failed", queue_id)
+    # A verified result wins even if a cancellation request arrived before
+    # the worker could publish it. Cancellation itself still needs the flag.
+    if state is not None and run_status in (RunStatus.COMPLETED.value, RunStatus.FAILED.value):
+        updated = _apply_state_terminal(entry, state, status=run_status)
+        logger.info("Reconciled orphaned entry %s -> %s", queue_id, run_status)
         return updated
 
     if entry.cancel_requested:
@@ -360,13 +347,12 @@ def _apply_state_terminal(
     state: dict[str, Any],
     *,
     status: str,
-    default_error: str | None,
 ) -> QueueEntry:
     final_result = state.get("final_result")
     final_dict = final_result if isinstance(final_result, dict) else {}
     error = None
-    if default_error is not None:
-        error = str(final_dict.get("reason", "")).strip() or default_error
+    if status == RunStatus.FAILED.value:
+        error = str(final_dict.get("reason", "")).strip() or "orphaned_worker_crash"
     return apply_terminal_reconciliation(
         entry,
         status=status,
