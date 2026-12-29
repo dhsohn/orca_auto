@@ -1307,9 +1307,13 @@ def test_invalid_terminal_replay_marker_blocks_clear_and_forced_successor(
         {TERMINAL_REPLAY_METADATA_KEY: marker},
     )
 
+    log = queue_adapter.worker_log_path(root, entry.queue_id)
+    log.parent.mkdir(exist_ok=True)
+    log.write_text("replay evidence", encoding="utf-8")
     [blocked] = queue_adapter.list_queue(root)
     assert terminal_replay_marker_from_entry(blocked) is None
     assert run_cleanup.clear_terminal_queue_entries(root) == (0, 0)
+    assert log.read_text(encoding="utf-8") == "replay evidence"
     with pytest.raises(queue_adapter.DuplicateEntryError):
         queue_adapter.enqueue(root, str(reaction_dir), force=True)
 

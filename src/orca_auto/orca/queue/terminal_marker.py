@@ -360,5 +360,14 @@ def terminal_replay_marker_kind(entry: Any) -> TerminalReplayMarkerKind:
     return TerminalReplayMarkerKind.INVALID_OR_UNSUPPORTED
 
 
+def has_pending_terminal_replay(entry: QueueEntry) -> bool:
+    """Protect unfinished publication from cleanup and replacement.
+
+    Malformed or unsupported markers also protect the row and its artifacts.
+    Only a valid marker can be replayed automatically.
+    """
+    return terminal_replay_marker_kind(entry) is not TerminalReplayMarkerKind.ABSENT
+
+
 def terminal_replay_is_fence_only(entry: Any) -> bool:
     return queue_entry_metadata(entry).get(TERMINAL_REPLAY_FENCE_ONLY_METADATA_KEY) is True

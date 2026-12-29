@@ -32,10 +32,7 @@ from .queue.entries import (
     is_orca_queue_entry,
     queue_entry_reaction_dir,
 )
-from .queue.terminal_marker import (
-    TerminalReplayMarkerKind,
-    terminal_replay_marker_kind,
-)
+from .queue.terminal_marker import has_pending_terminal_replay
 from .run_snapshot import (
     RunSnapshot,
     collect_run_snapshots,
@@ -72,7 +69,7 @@ def _row_protection(entry: QueueEntry) -> _RowProtection | None:
         return "active"
     if status not in TERMINAL_STATUSES:
         return None
-    if terminal_replay_marker_kind(entry) is not TerminalReplayMarkerKind.ABSENT:
+    if has_pending_terminal_replay(entry):
         # Queue terminalization and state/report/index/notification are a
         # cross-store publication.  Deleting state while a valid (or
         # unsupported/corrupt) replay claim remains can make a fresh worker
@@ -297,9 +294,7 @@ def clear_terminal_queue_entries(allowed_root: Path) -> tuple[int, int]:
 
     queue_count = _queue_store.clear_terminal(
         allowed_root,
-        retain_entry_fn=lambda entry: (
-            terminal_replay_marker_kind(entry) is not TerminalReplayMarkerKind.ABSENT
-        ),
+        retain_entry_fn=has_pending_terminal_replay,
         select_entry_fn=is_orca_queue_entry,
         after_save_fn=remove_logs,
     )

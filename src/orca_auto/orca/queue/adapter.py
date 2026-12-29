@@ -34,9 +34,8 @@ from .entries import (
     same_generation,
 )
 from .terminal_marker import (
-    TerminalReplayMarkerKind,
+    has_pending_terminal_replay,
     terminal_replay_is_fence_only,
-    terminal_replay_marker_kind,
     terminal_replay_metadata_update_fn,
 )
 
@@ -72,18 +71,10 @@ def worker_log_path(allowed_root: Path, queue_id: str) -> Path:
     return Path(allowed_root).expanduser().resolve() / "logs" / f"{queue_id}.log"
 
 
-def _has_pending_terminal_replay(entry: QueueEntry) -> bool:
-    # Unsupported future versions and malformed markers remain a conservative
-    # clear/force barrier.  The worker admits only VALID markers and logs the
-    # others as repair-blocked, so an older process cannot erase newer pending
-    # side effects merely because it cannot decode their evidence.
-    return terminal_replay_marker_kind(entry) is not TerminalReplayMarkerKind.ABSENT
-
-
 def _administrative_terminal_metadata_update_fn(
     current: QueueEntry,
 ) -> Mapping[str, Any]:
-    if terminal_replay_marker_kind(current) is not TerminalReplayMarkerKind.ABSENT:
+    if has_pending_terminal_replay(current):
         raise ValueError(
             "an administrative terminal fence cannot replace pending side-effect replay"
         )
@@ -118,7 +109,7 @@ def _reject_duplicate_reaction_dir(
         if (
             queue_entry_reaction_dir(existing) == entry_key
             and existing.status.value in TERMINAL_STATUSES
-            and (_has_pending_terminal_replay(existing) or terminal_replay_is_fence_only(existing))
+            and (has_pending_terminal_replay(existing) or terminal_replay_is_fence_only(existing))
         ):
             # A terminal queue mark is only the first half of publication.  Until
             # its durable replay marker is cleared, the parent still owns this
