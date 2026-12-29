@@ -5,6 +5,7 @@ import json
 import os
 import signal
 import sys
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import Literal
@@ -79,11 +80,10 @@ def linux_boot_id(*, proc_root: Path = Path("/proc")) -> str | None:
     return normalized or None
 
 
-def is_process_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
+def _signal_target_exists(send: Callable[[int, int], None], target: int) -> bool:
+    """Probe with signal zero. Only a missing target proves absence."""
     try:
-        os.kill(pid, 0)
+        send(target, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
@@ -91,19 +91,15 @@ def is_process_alive(pid: int) -> bool:
     except OSError as exc:
         return exc.errno != errno.ESRCH
     return True
+
+
+def is_process_alive(pid: int) -> bool:
+    return pid > 0 and _signal_target_exists(os.kill, pid)
 
 
 def process_group_exists(pgid: int) -> bool:
     """Whether a process group exists; only ESRCH proves absence."""
-    try:
-        os.killpg(int(pgid), 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError as exc:
-        return exc.errno != errno.ESRCH
-    return True
+    return _signal_target_exists(os.killpg, int(pgid))
 
 
 OwnerIdentityState = Literal["live", "stale", "unknown"]
