@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import html
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
+from itertools import repeat
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -62,11 +63,16 @@ def attempt_role(creating_actions: Sequence[str]) -> str:
 
 
 def attempt_report_rows(
-    attempts: Sequence[Mapping[str, Any]], initial_label: str
+    attempts: Sequence[Mapping[str, Any]],
+    initial_label: str,
+    *,
+    details: Iterable[str] | None = None,
 ) -> tuple[AttemptReportRow, ...]:
-    """Rows for job types without a per-attempt detail column (Opt, SP)."""
+    """Build one row per attempt, including a blank detail for any missing output."""
+    if details is None:
+        details = repeat("", len(attempts))
     rows: list[AttemptReportRow] = []
-    for position, attempt in enumerate(attempts):
+    for position, (attempt, detail) in enumerate(zip(attempts, details, strict=True)):
         if position == 0:
             label = initial_label
         else:
@@ -78,18 +84,11 @@ def attempt_report_rows(
                 analyzer_status=analyzer_status_text(attempt.get("analyzer_status")),
                 analyzer_reason=str(attempt.get("analyzer_reason") or ""),
                 duration_text=duration_text(attempt.get("started_at"), attempt.get("ended_at")),
-                detail="",
+                detail=detail,
                 terminal_actions=attempt_actions(attempt) if position == len(attempts) - 1 else (),
             )
         )
     return tuple(rows)
-
-
-def with_details(
-    rows: Sequence[AttemptReportRow], details: Sequence[str]
-) -> tuple[AttemptReportRow, ...]:
-    """``rows`` with their per-attempt detail column filled from ``details``."""
-    return tuple(replace(row, detail=detail) for row, detail in zip(rows, details, strict=True))
 
 
 def attempt_out_path(attempt: Mapping[str, Any]) -> Path | None:

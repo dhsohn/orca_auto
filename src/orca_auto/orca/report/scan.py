@@ -25,7 +25,6 @@ from .attempts import (
     attempts_metric_card,
     latest_frequency_analysis,
     parse_attempt_output,
-    with_details,
 )
 from .modes import attempt_frequency_card, summarize_vibrations, vibrational_summary_section
 from .render import (
@@ -70,9 +69,10 @@ def collect_scan_report_data(
         tuple(parse_attempt_output(attempt, parse_scan_actual_surface) or ())
         for attempt in attempts
     ]
-    rows = with_details(
-        attempt_report_rows(attempts, "initial relaxed scan"),
-        [str(len(points)) if points else "" for points in surfaces],
+    rows = attempt_report_rows(
+        attempts,
+        "initial relaxed scan",
+        details=(str(len(points)) if points else "" for points in surfaces),
     )
     segments = tuple(
         ScanSegment(attempt_index=row.index, role=row.label, points=points)

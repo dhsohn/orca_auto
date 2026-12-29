@@ -370,3 +370,27 @@ def test_scan_counts_imaginary_frequencies_independently_of_mode_summaries(
     assert parts is not None and parts.scan is not None
     assert parts.scan.imaginary_count == count
     assert tuple(mode.frequency_cm for mode in parts.scan.mode_summaries) == frequencies
+
+
+def test_scan_attempt_details_stay_aligned_across_a_missing_output(tmp_path: Path) -> None:
+    write_scan_inp(tmp_path / "rxn.inp")
+    final = tmp_path / "rxn.out"
+    write_scan_out(final)
+    first = tmp_path / "first.out"
+    first.write_text("THE CALCULATED SURFACE USING THE 'ACTUAL ENERGY'\n1.0 -100.0\n2.0 -99.99\n")
+    state = _state(tmp_path, final)
+    state["attempts"] = [
+        {"index": 4, "out_path": str(first), "patch_actions": ["resume_scan"]},
+        {"index": 5, "out_path": str(tmp_path / "missing.out")},
+        {"index": 7, "out_path": str(final), "patch_actions": ["stop"]},
+    ]
+
+    parts = collect_html_report_parts(tmp_path, state)
+
+    assert parts and parts.scan
+    assert [(r.index, r.label, r.detail, r.terminal_actions) for r in parts.scan.attempts] == [
+        (4, "initial relaxed scan", "2", ()),
+        (5, "resume", "", ()),
+        (7, "attempt", "3", ("stop",)),
+    ]
+    assert [segment.attempt_index for segment in parts.scan.segments] == [4, 7]

@@ -31,7 +31,6 @@ from .attempts import (
     optional_final_output,
     parse_attempt_output,
     parse_optional_output,
-    with_details,
 )
 from .modes import summarize_vibrations, vibrational_summary_section
 from .path import (
@@ -172,12 +171,13 @@ def collect_irc_report_data(
     state: Mapping[str, Any], route: RouteFacts, header: ReportHeader
 ) -> IrcReportData:
     attempts = attempt_dicts(state)
-    rows = with_details(
-        attempt_report_rows(attempts, "initial IRC"),
-        [
+    rows = attempt_report_rows(
+        attempts,
+        "initial IRC",
+        details=(
             _irc_attempt_detail(parse_attempt_output(attempt, parse_irc_output))
             for attempt in attempts
-        ],
+        ),
     )
     optimization_steps, optimization_converged = _latest_opt_progress(attempts)
 

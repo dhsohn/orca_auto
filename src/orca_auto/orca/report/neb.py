@@ -25,7 +25,6 @@ from .attempts import (
     latest_frequency_analysis,
     latest_optimization_progress,
     parse_attempt_output,
-    with_details,
 )
 from .modes import attempt_frequency_card, summarize_vibrations, vibrational_summary_section
 from .path import (
@@ -182,12 +181,16 @@ def _final_refinement_energy(state: Mapping[str, Any]) -> float | None:
 
 def collect_neb_report_data(state: Mapping[str, Any], header: ReportHeader) -> NebReportData:
     attempts = attempt_dicts(state)
-    # Keep only the detail strings here. Summary lookups use the versioned
-    # evidence cache and can retry an output that was temporarily unreadable.
-    details = [
-        _neb_attempt_detail(parse_attempt_output(attempt, parse_neb_output)) for attempt in attempts
-    ]
-    rows = with_details(attempt_report_rows(attempts, "initial NEB-TS"), details)
+    # Summary lookups use the versioned evidence cache and can retry an
+    # output that was temporarily unreadable while building the rows.
+    rows = attempt_report_rows(
+        attempts,
+        "initial NEB-TS",
+        details=(
+            _neb_attempt_detail(parse_attempt_output(attempt, parse_neb_output))
+            for attempt in attempts
+        ),
+    )
 
     # Prefer the latest attempt whose output actually contains NEB data (or
     # optimization cycles); an execution that died before the driver started parses
