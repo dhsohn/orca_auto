@@ -409,3 +409,22 @@ def test_ts_irc_imaginary_card_bounds_a_constrained_search(
     else:
         assert "expected 1" in html
         assert "constrained TS search" not in html
+
+
+@pytest.mark.parametrize("ending", ["", "\n", "\r\n"])
+def test_path_summary_recovers_after_a_broken_table(ending: str) -> None:
+    broken = _PATH_SUMMARY_TABLE + "3  ****  0  0  0\n"
+    assert not parse_irc_output_text(broken).path_points
+
+    recovered = parse_irc_output_text(broken + _PATH_SUMMARY_TABLE.rstrip("\n") + ending)
+    assert [point.label for point in recovered.path_points] == ["1", "2"]
+    assert recovered.path_points[-1].marker == "TS"
+
+
+@pytest.mark.parametrize("separator", ["\x0b", "\x85", "\u2028"])
+def test_embedded_separator_does_not_start_a_table_row(separator: str) -> None:
+    hidden = f"diagnostic{separator}3  -344.0  0  0  0\n"
+    text = "FORWARD IRC\n" + hidden + "1  -343.0  0  0  0\n" + _PATH_SUMMARY_TABLE + hidden
+    parsed = parse_irc_output_text(text)
+    assert [row.iteration for row in parsed.iterations] == [1]
+    assert [point.label for point in parsed.path_points] == ["1", "2"]

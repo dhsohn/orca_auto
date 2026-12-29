@@ -134,6 +134,16 @@ def _irc_driver_line(line: str) -> bool:
     return any(needle in upper for needle in IRC_PATH_FOUND_NEEDLES)
 
 
+def _irc_execution_text(text: str) -> tuple[str, bool]:
+    """Release the individual lines before parsing settings and tables."""
+    lines = [
+        line
+        for line in iter_output_lines(final_engine_text(text))
+        if is_execution_output_line(line)
+    ]
+    return "".join(lines), any(_irc_driver_line(line) for line in lines)
+
+
 def parse_irc_output_text(text: str) -> IrcParsedOutput:
     """IRC facts of decoded output text; ``parse_irc_output`` memoizes this per file.
 
@@ -143,17 +153,12 @@ def parse_irc_output_text(text: str) -> IrcParsedOutput:
     evidence. ``irc_marker_found`` is driver/path-summary presence on an
     execution line, not path convergence and not endpoint certification.
     """
-    lines = [
-        line
-        for line in iter_output_lines(final_engine_text(text))
-        if is_execution_output_line(line)
-    ]
-    execution_text = "".join(lines)
+    execution_text, marker_found = _irc_execution_text(text)
     return IrcParsedOutput(
         settings=_parse_irc_settings(execution_text),
         iterations=_parse_irc_iterations(execution_text),
         path_points=_parse_irc_path_summary(execution_text),
-        irc_marker_found=any(_irc_driver_line(line) for line in lines),
+        irc_marker_found=marker_found,
     )
 
 
