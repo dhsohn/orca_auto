@@ -42,30 +42,50 @@ def char_width(char: str) -> int:
 
 
 def display_width(value: str) -> int:
-    return sum(char_width(char) for char in table_text(value))
+    text = table_text(value)
+    if text.isascii():
+        return len(text)
+    return sum(char_width(char) for char in text)
+
+
+def _prefix(text: str, limit: int) -> tuple[str, int]:
+    """Return the longest fitting prefix and the columns it actually occupies."""
+    if text.isascii():
+        end = min(len(text), limit)
+        return text[:end], end
+    width = 0
+    for index, char in enumerate(text):
+        next_width = width + char_width(char)
+        if next_width > limit:
+            return text[:index], width
+        width = next_width
+    return text, width
 
 
 def trim_to_width(value: str, max_width: int) -> str:
     if max_width <= 0:
         return ""
-    trimmed: list[str] = []
-    current_width = 0
-    for char in table_text(value):
-        char_width_value = char_width(char)
-        if current_width + char_width_value > max_width:
-            break
-        trimmed.append(char)
-        current_width += char_width_value
-    return "".join(trimmed)
+    return _prefix(table_text(value), max_width)[0]
+
+
+def _truncate_with_width(text: str, limit: int) -> tuple[str, int]:
+    if limit <= 0:
+        return (text if display_width(text) <= limit else ""), 0
+    prefix, width = _prefix(text, limit)
+    if len(prefix) == len(text) or limit <= 3:
+        return prefix, width
+    prefix, width = _prefix(prefix, limit - 3)
+    return prefix + "...", width + 3
 
 
 def truncate(value: str, *, max_width: int) -> str:
-    text = table_text(value)
-    if display_width(text) <= max_width:
-        return text
-    if max_width <= 3:
-        return trim_to_width(text, max_width)
-    return trim_to_width(text, max_width - 3) + "..."
+    return _truncate_with_width(table_text(value), max_width)[0]
+
+
+def fit_cell(value: str, width: int) -> str:
+    """Truncate and pad to the column width, including gaps left by wide characters."""
+    text, used = _truncate_with_width(table_text(value), width)
+    return text + " " * (width - used)
 
 
 def pad_right(value: str, width: int) -> str:
@@ -76,6 +96,7 @@ def pad_right(value: str, width: int) -> str:
 __all__ = [
     "char_width",
     "display_width",
+    "fit_cell",
     "pad_right",
     "table_text",
     "terminal_max_width",

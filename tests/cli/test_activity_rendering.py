@@ -378,6 +378,25 @@ def _table_lines(
     return [table.header, table.divider, *table.rows]
 
 
+@pytest.mark.parametrize(
+    ("value", "width", "expected"),
+    [
+        ("abcdef", 4, "a..."),
+        ("한글", 4, "한글"),
+        ("한글", 3, "한 "),
+        ("한글이름", 6, "한... "),
+        ("e\u0301한", 3, "e\u0301한"),
+        ("a\u200db", 3, "a\u200db "),
+        ("", 2, "  "),
+        ("한", 0, ""),
+    ],
+)
+def test_fit_cell_preserves_display_width(value: str, width: int, expected: str) -> None:
+    result = terminal_table.fit_cell(value, width)
+    assert result == expected
+    assert terminal_table.display_width(result) == width
+
+
 def test_queue_list_table_truncates_wide_unicode_without_column_drift(monkeypatch) -> None:
     monkeypatch.setattr(
         activity_labels,

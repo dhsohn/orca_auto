@@ -9,7 +9,7 @@ from typing import Any
 from orca_auto import activity_labels, terminal
 from orca_auto.core import statuses as _s
 from orca_auto.core.utils import normalize_text, safe_int
-from orca_auto.terminal_table import display_width, pad_right, truncate
+from orca_auto.terminal_table import display_width, fit_cell
 
 EMPTY_QUEUE_MESSAGE = "No matching activities."
 
@@ -107,10 +107,7 @@ def _column_widths(prepared: Sequence[dict[str, str]], *, max_width: int | None)
 
 
 def _render_row(values: dict[str, str], widths: dict[str, int]) -> str:
-    return QUEUE_COLUMN_GAP.join(
-        pad_right(truncate(values[key], max_width=widths[key]), widths[key])
-        for key in QUEUE_COLUMNS
-    )
+    return QUEUE_COLUMN_GAP.join(fit_cell(values[key], widths[key]) for key in QUEUE_COLUMNS)
 
 
 def queue_list_table(payload: dict[str, Any], *, max_width: int | None) -> QueueListTable:
