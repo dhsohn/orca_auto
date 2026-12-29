@@ -481,15 +481,11 @@ class OrcaQueueWorker(QueueWorkerLoop):
         self._finish_launch()
         self._fill_pass_repaired = False
 
-    def _admit_next(self) -> tuple[ReserveStatus, ReservedQueueEntry | None]:
-        """Admit one row: the whole reserve-before-claim sequence, in order.
+    def _prepare_admission(self) -> Mapping[str, QueueEntry] | None:
+        """Return freshly validated rows, or None when admission must pause.
 
-        Withheld directories, publication repair, queued notification, capacity,
-        preview, slot reservation, claim by id, and slot release if no row is
-        claimed. The full publication repair, which validates every pending
-        row, runs on the first admission of a fill pass; after that each
-        candidate is validated on its own before it is claimed, including the
-        next candidate after a lost claim.
+        The first admission in a fill pass repairs all pending rows. Later
+        admissions return an empty mapping so each candidate is checked anew.
         """
         # Pending publication retains its replay snapshot and durable queue marker.
         # Until it is replayed, no new generation may start in that reaction
@@ -503,7 +499,7 @@ class OrcaQueueWorker(QueueWorkerLoop):
                 "Queue admission paused: an unpublished ORCA terminal generation "
                 "cannot be tied to a reaction directory"
             )
-            return "blocked", None
+            return None
         if withheld != self._admission_withheld_keys:
             if withheld:
                 logger.warning(
@@ -522,7 +518,7 @@ class OrcaQueueWorker(QueueWorkerLoop):
             repair_pass = publication_repair.repair_queue_publications(self.cfg)
             if repair_pass is None:
                 logger.warning("Queue admission paused: ORCA queue could not be inspected")
-                return "blocked", None
+                return None
             self._publication_withheld_ids = repair_pass.withheld_ids
             self._fill_pass_repaired = True
             validated = repair_pass.eligible
@@ -530,6 +526,13 @@ class OrcaQueueWorker(QueueWorkerLoop):
         # above just published and the claim below takes in this same pass is
         # never pending at a later sleep, so it would never be notified.
         notify_queued_jobs(self.cfg)
+        return validated
+
+    def _admit_next(self) -> tuple[ReserveStatus, ReservedQueueEntry | None]:
+        """Reserve once for the first candidate and reuse the slot after lost claims."""
+        validated = self._prepare_admission()
+        if validated is None:
+            return "blocked", None
         # Read before writing, and read the cheap thing first: a full pool is one
         # lock-free admission read, and an empty queue is a queue listing, while
         # an admission reservation is a durable write to the shared slot file that
@@ -538,23 +541,24 @@ class OrcaQueueWorker(QueueWorkerLoop):
         # capacity. Keep that reservation while checking the remaining candidates.
         if not admission_has_capacity(self.admission_root, self.max_concurrent):
             return "blocked", None
-        admission_token: str | None = None
+        candidates = self._validated_candidates(validated)
+        candidate = next(candidates, None)
+        if candidate is None:
+            return "idle", None
+        admission_token = self._reserve_launch_slot()
+        if admission_token is None:
+            return "blocked", None
         try:
-            for candidate in self._validated_candidates(validated):
-                if admission_token is None:
-                    admission_token = self._reserve_launch_slot()
-                    if admission_token is None:
-                        return "blocked", None
+            while candidate is not None:
                 claimed = roots.claim_entry(self.cfg, candidate)
                 if claimed is not None:
                     queue_root, entry = claimed
                     return "processed", ReservedQueueEntry(queue_root, entry, admission_token)
+                candidate = next(candidates, None)
         except Exception:
-            if admission_token is not None:
-                self._release_admission_slot(admission_token)
-            raise
-        if admission_token is not None:
             self._release_admission_slot(admission_token)
+            raise
+        self._release_admission_slot(admission_token)
         return "idle", None
 
     def _validated_candidates(self, validated: Mapping[str, QueueEntry]) -> Iterator[QueueEntry]:
