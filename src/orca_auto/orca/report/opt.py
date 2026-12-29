@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..completion_rules import is_constrained_ts_search
-from ..evidence import CONSTRAINED_TS_SEARCH_NOTE, final_out_path, parsed_final_output
-from ..frequencies import FrequencyAnalysis, ModeSummary, mode_summaries
+from ..evidence import CONSTRAINED_TS_SEARCH_NOTE, final_out_path
+from ..frequencies import ModeSummary, mode_summaries
 from ..route_rules import RouteFacts
 from .attempts import (
     AttemptReportRow,
@@ -20,6 +20,7 @@ from .attempts import (
     earlier_attempt_frequency_note,
     final_or_latest_frequency_evidence,
     latest_optimization_progress,
+    optional_final_output,
 )
 from .modes import vibrational_summary_section
 from .render import (
@@ -72,7 +73,6 @@ def collect_opt_report_data(
     formula = method = basis_set = ""
     steps: tuple[tuple[int, float], ...] = ()
     opt_converged = False
-    final_energy: float | None = None
     # Prefer the latest attempt output that actually contains optimization
     # cycles; an execution that died before the first cycle parses to an empty
     # trace and must not mask an earlier attempt's convergence data.
@@ -85,16 +85,11 @@ def collect_opt_report_data(
     # Characterize from the final output first so the card agrees with the
     # SI block, which reads only the final output; fall back to the attempt
     # chain only when the final output has no frequency section, and say so.
-    analysis: FrequencyAnalysis | None = None
     frequency_attempt_index: int | None = None
     frequency_from_earlier_attempt = False
     out_path = final_out_path(state)
-    if out_path is not None:
-        try:
-            final_result, analysis = parsed_final_output(out_path)
-            final_energy = final_result.energy_hartree
-        except OSError:
-            analysis = None
+    final_result, analysis = optional_final_output(out_path)
+    final_energy = final_result.energy_hartree if final_result is not None else None
     frequency = final_or_latest_frequency_evidence(attempts, out_path, analysis)
     analysis = frequency.analysis if frequency is not None else None
     if frequency is not None:

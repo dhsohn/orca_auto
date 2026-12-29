@@ -9,9 +9,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, TypeVar
 
-from ..evidence import parsed_frequency_analysis, parsed_optimization_progress
+from ..evidence import parsed_final_output, parsed_frequency_analysis, parsed_optimization_progress
 from ..frequencies import FrequencyAnalysis
 from ..orca_opt_progress import OptProgress
+from ..parser import OrcaResult
 from ..statuses import AnalyzerStatus
 from .render import metric_card
 
@@ -100,15 +101,29 @@ def attempt_out_path(attempt: Mapping[str, Any]) -> Path | None:
     return out_path if out_path.exists() else None
 
 
-def parse_attempt_output(attempt: Mapping[str, Any], parse: Callable[[Path], T]) -> T | None:
-    """``parse`` of the attempt's output; ``None`` when it is absent or unreadable."""
-    out_path = attempt_out_path(attempt)
+def parse_optional_output(out_path: Path | None, parse: Callable[[Path], T]) -> T | None:
+    """Return no evidence for a missing or unreadable file. Propagate parser errors."""
     if out_path is None:
         return None
     try:
         return parse(out_path)
     except OSError:
         return None
+
+
+def parse_attempt_output(attempt: Mapping[str, Any], parse: Callable[[Path], T]) -> T | None:
+    """``parse`` of the attempt's output; ``None`` when it is absent or unreadable."""
+    return parse_optional_output(attempt_out_path(attempt), parse)
+
+
+def optional_final_output(
+    out_path: Path | None,
+) -> tuple[OrcaResult | None, FrequencyAnalysis | None]:
+    """Read final facts for reports that can still render without them.
+
+    Each report decides separately whether to show frequencies from an earlier attempt.
+    """
+    return parse_optional_output(out_path, parsed_final_output) or (None, None)
 
 
 def latest_attempt_with_content(

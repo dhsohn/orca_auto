@@ -28,6 +28,7 @@ from ..parser import OrcaResult
 from ..route_rules import RouteFacts
 from ..statuses import RunStatus
 from ._route import selected_route
+from .attempts import optional_final_output
 from .irc import parse_irc_output
 from .path import IrcPathPoint, path_endpoints, path_marker_point
 from .settings import ReportSetting
@@ -163,10 +164,7 @@ def collect_irc_si_block(
     if out_path is None:
         raise IrcReportError(f"no output file found for {reaction_dir}")
     parsed = parse_irc_output(out_path)
-    try:
-        result, _analysis = evidence.parsed_final_output(out_path)
-    except OSError:
-        result = None
+    result, _ = optional_final_output(out_path)
     return IrcSiBlock(
         name=reaction_dir.name,
         route_line=" ".join(route.route_lines),

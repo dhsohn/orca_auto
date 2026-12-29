@@ -13,7 +13,6 @@ from ..completion_rules import is_constrained_ts_search
 from ..evidence import (
     CONSTRAINED_TS_SEARCH_NOTE,
     final_out_path,
-    parsed_final_output,
     parsed_output_facts,
 )
 from ..frequencies import ModeSummary, mode_summaries
@@ -29,7 +28,9 @@ from .attempts import (
     attempts_metric_card,
     latest_frequency_evidence,
     latest_optimization_progress,
+    optional_final_output,
     parse_attempt_output,
+    parse_optional_output,
     with_details,
 )
 from .modes import vibrational_summary_section
@@ -182,17 +183,8 @@ def collect_irc_report_data(
     # Another attempt's IRC data stays in its own attempt row; a missing or
     # unreadable final output has no IRC evidence rather than an older one.
     out_path = final_out_path(state)
-    parsed = _EMPTY_IRC_OUTPUT
-    result: OrcaResult | None = None
-    if out_path is not None:
-        try:
-            parsed = parse_irc_output(out_path)
-        except OSError:
-            parsed = _EMPTY_IRC_OUTPUT
-        try:
-            result, _analysis = parsed_final_output(out_path)
-        except OSError:
-            result = None
+    parsed = parse_optional_output(out_path, parse_irc_output) or _EMPTY_IRC_OUTPUT
+    result, _ = optional_final_output(out_path)
     frequency = latest_frequency_evidence(attempts, out_path)
     analysis = frequency.analysis if frequency is not None else None
 
