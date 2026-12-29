@@ -436,18 +436,20 @@ def list_queue(
     status_filter: str | None = None,
 ) -> list[QueueEntry]:
     """List queue entries, optionally filtered by status."""
-    entries = [
-        entry for entry in _queue_store.list_queue(allowed_root) if is_orca_queue_entry(entry)
+    status = normalize_text(status_filter).lower() if status_filter else None
+    return [
+        entry
+        for entry in _queue_store.list_queue(allowed_root)
+        if (status is None or entry.status.value == status) and is_orca_queue_entry(entry)
     ]
-    if status_filter:
-        normalized_filter = normalize_text(status_filter).lower()
-        entries = [e for e in entries if e.status.value == normalized_filter]
-    return entries
 
 
 def get_entry_by_id(allowed_root: Path, queue_id: str) -> QueueEntry | None:
-    """Return one queue entry without changing its state."""
-    return next((entry for entry in list_queue(allowed_root) if entry.queue_id == queue_id), None)
+    """Validate the entire queue, then check ORCA ownership only for the requested id."""
+    for entry in _queue_store.list_queue(allowed_root):
+        if entry.queue_id == queue_id:
+            return entry if is_orca_queue_entry(entry) else None
+    return None
 
 
 def get_active_entry_for_reaction_dir(allowed_root: Path, reaction_dir: str) -> QueueEntry | None:

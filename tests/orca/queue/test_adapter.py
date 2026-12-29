@@ -175,6 +175,21 @@ def test_list_queue_rejects_corrupt_queue_file(queue_root: Path) -> None:
         list_queue(queue_root)
 
 
+def test_filtered_reads_reject_corruption_after_a_matching_row(queue_root: Path) -> None:
+    first = enqueue(queue_root, str(queue_root / "first"))
+    path = queue_root / QUEUE_FILE
+    rows = json.loads(path.read_text())
+    rows.append({**rows[0], "queue_id": "bad", "status": "completed", "metadata": []})
+    path.write_text(json.dumps(rows))
+    before = path.read_bytes()
+
+    with pytest.raises(queue_store.QueueStoreCorruptError, match="metadata"):
+        queue_adapter.get_entry_by_id(queue_root, first.queue_id)
+    with pytest.raises(queue_store.QueueStoreCorruptError, match="metadata"):
+        list_queue(queue_root, status_filter="pending")
+    assert path.read_bytes() == before
+
+
 def test_enqueue_rejects_corrupt_queue_file_without_overwriting(queue_root: Path) -> None:
     qp = queue_root / "queue.json"
     corrupt_text = "{not valid json"
@@ -192,6 +207,9 @@ def test_list_queue_with_filter(queue_root: Path) -> None:
     claim_next_entry(queue_root)  # mol_A → running
     assert len(list_queue(queue_root, status_filter="pending")) == 1
     assert len(list_queue(queue_root, status_filter="running")) == 1
+    assert len(list_queue(queue_root, status_filter=" RUNNING ")) == 1
+    assert len(list_queue(queue_root, status_filter="")) == 2
+    assert list_queue(queue_root, status_filter=" ") == []
 
 
 # -- duplicate prevention ---------------------------------------------------
@@ -874,6 +892,8 @@ def test_orca_queue_view_and_mutations_ignore_foreign_rows(tmp_path: Path) -> No
     _save_entries(tmp_path, [foreign_pending, foreign_terminal])
 
     assert queue_adapter.list_queue(tmp_path) == []
+    assert queue_adapter.get_entry_by_id(tmp_path, foreign_pending.queue_id) is None
+    assert queue_adapter.list_queue(tmp_path, status_filter="pending") == []
     assert queue_adapter.get_active_entry_for_reaction_dir(tmp_path, reaction_dir) is None
     assert queue_adapter.cancel(tmp_path, foreign_pending.queue_id) is None
     assert run_cleanup.clear_terminal_queue_entries(tmp_path) == (0, 0)
