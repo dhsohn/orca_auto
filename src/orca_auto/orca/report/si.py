@@ -25,8 +25,9 @@ from orca_auto.core.artifacts import SI_BLOCK_MD_FILE
 from .. import evidence
 from ..frequencies import ModeSummary, mode_summaries
 from ..parser import OrcaResult
-from ..route_rules import RouteFacts, route_facts
+from ..route_rules import RouteFacts
 from ..statuses import RunStatus
+from ._route import selected_route
 from .irc import parse_irc_output
 from .path import IrcPathPoint, path_endpoints, path_marker_point
 from .settings import ReportSetting
@@ -228,11 +229,9 @@ def render_si_block(
     recording the outcome are the publisher's
     (``report.publication.write_si_block``).
     """
-    selected_raw = str(state.get("selected_inp") or "").strip()
-    if not selected_raw:
-        return None
+    route = selected_route(state, route)
     if route is None:
-        route = route_facts(Path(selected_raw))
+        return None
     if route.is_irc:
         irc_block = collect_irc_si_block(reaction_dir, state, route)
         return None if irc_block is None else render_irc_si_block_md(irc_block)

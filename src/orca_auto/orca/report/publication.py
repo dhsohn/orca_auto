@@ -43,8 +43,9 @@ from ..machine_observation import (
     machine_lifecycle,
     report_json_path,
 )
-from ..route_rules import RouteFacts, route_facts
+from ..route_rules import RouteFacts
 from ..state import normalized_payload_from_state, retired_generation, write_generation_bytes
+from ._route import selected_route
 from .composer import compose_job_report_html
 from .si import render_si_block, si_block_path
 
@@ -72,16 +73,6 @@ class PublicationEvidence:
     report_payload: dict[str, Any]
     generation_target: GenerationTarget
     route: RouteFacts | None
-
-
-def _selected_route(state: Mapping[str, Any]) -> RouteFacts | None:
-    selected_raw = str(state.get("selected_inp") or "").strip()
-    if not selected_raw:
-        return None
-    try:
-        return route_facts(Path(selected_raw))
-    except Exception:  # noqa: BLE001 -- each renderer re-reads and records its own failure
-        return None
 
 
 def _publish_optional_report(
@@ -351,7 +342,7 @@ def write_report_files(reaction_dir: Path, state: Mapping[str, Any]) -> dict[str
         state=state,
         report_payload=report_payload,
         generation_target=generation_target,
-        route=_selected_route(state),
+        route=selected_route(state, defer_errors=True),
     )
     # HTML, SI and machine.json must describe one version of each output: an
     # output that changes during the publication abandons it before

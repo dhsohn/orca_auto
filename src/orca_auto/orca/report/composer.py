@@ -10,7 +10,8 @@ from typing import Any
 
 from ..completion_rules import is_constrained_ts_search
 from ..evidence import CONSTRAINED_TS_SEARCH_NOTE, final_out_name, structure_kind
-from ..route_rules import RouteFacts, route_facts
+from ..route_rules import RouteFacts
+from ._route import selected_route
 from .attempts import attempt_dicts, duration_text
 from .irc import IrcReportData, collect_irc_report_data, irc_report_component
 from .neb import NebReportData, collect_neb_report_data, neb_report_component
@@ -84,11 +85,9 @@ def collect_html_report_parts(
     state: Mapping[str, Any],
     route: RouteFacts | None = None,
 ) -> HtmlReportParts | None:
-    selected_raw = str(state.get("selected_inp") or "").strip()
-    if not selected_raw:
-        return None
+    route = selected_route(state, route)
     if route is None:
-        route = route_facts(Path(selected_raw))
+        return None
     header = _report_header(reaction_dir, state, route)
 
     neb = collect_neb_report_data(state, header) if route.is_neb_ts else None
