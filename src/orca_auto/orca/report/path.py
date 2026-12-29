@@ -59,12 +59,24 @@ P = TypeVar("P", bound=PathPoint)
 
 def execution_text_and_marker(text: str, marker: Callable[[str], bool]) -> tuple[str, bool]:
     """Check the driver marker on the same final-run lines used for the tables."""
-    lines = [
-        line
-        for line in iter_output_lines(final_engine_text(text))
-        if is_execution_output_line(line)
-    ]
-    return "".join(lines), any(marker(line) for line in lines)
+    # final_engine_text normalizes CR and CRLF, so line lengths are offsets
+    # into this text. Only split a retained span when a line is excluded.
+    text = final_engine_text(text)
+    spans: list[str] = []
+    start = offset = 0
+    found = False
+    for line in iter_output_lines(text):
+        if is_execution_output_line(line):
+            found = found or marker(line)
+        else:
+            if start < offset:
+                spans.append(text[start:offset])
+            start = offset + len(line)
+        offset += len(line)
+    if not spans:
+        return text[start:], found
+    spans.append(text[start:])
+    return "".join(spans), found
 
 
 def path_summary_row_re(label_pattern: str, *, trailing_columns: bool = False) -> re.Pattern[str]:
