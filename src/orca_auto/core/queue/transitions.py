@@ -317,33 +317,27 @@ def _mark_status(
             # failed writer must not overwrite it; its owner can retry and take
             # the cancelled branch against the durable flag.
             return None, None
-        if entry.status in TERMINAL_QUEUE_STATUSES:
-            # Idempotent replays of the authoritative terminal status must
-            # still repair artifacts/indexes under the same generation lock.
-            # A conflicting terminal writer is rejected and can reconcile to
-            # the durable status through its explicit fallback path.
-            if entry.status != status:
-                return None, None
-            merged = _merged_metadata(
-                entry,
-                metadata_update=metadata_update,
-                metadata_update_fn=metadata_update_fn,
-            )
-            updated = terminal_entry(
-                entry,
-                status=status,
-                error=error.strip() or None,
-                finished_at=entry.finished_at,
-                metadata=merged,
-            )
-            return updated, (updated if updated != entry else None)
+        replay = entry.status in TERMINAL_QUEUE_STATUSES
+        if replay and entry.status != status:
+            # A conflicting writer must reconcile to the durable outcome.
+            return None, None
+
+        # Same-status replays still run the metadata callback under the lock
+        # to repair artifacts, but preserve the original finish time and any
+        # recorded error unless a replacement was supplied.
         merged = _merged_metadata(
             entry,
             metadata_update=metadata_update,
             metadata_update_fn=metadata_update_fn,
         )
-        updated = terminal_entry(entry, status=status, error=error, metadata=merged)
-        return updated, updated
+        updated = terminal_entry(
+            entry,
+            status=status,
+            error=(error.strip() or None) if replay else error,
+            finished_at=entry.finished_at if replay else None,
+            metadata=merged,
+        )
+        return updated, (None if replay and updated == entry else updated)
 
     return mutate_entry_by_id(root, queue_id, update, missing_result=None)
 

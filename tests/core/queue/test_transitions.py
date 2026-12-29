@@ -693,6 +693,21 @@ def _failed_row(tmp_path: Path) -> store.QueueEntry:
     return failed
 
 
+def test_failed_replay_preserves_timestamp_and_error_when_updating_metadata(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _install_deterministic_helpers(monkeypatch)
+    failed = _failed_row(tmp_path)
+    monkeypatch.setattr(transitions, "now_utc_iso", lambda: "2099-01-01T00:00:00Z")
+    updated = transitions.mark_failed(
+        tmp_path, failed.queue_id, error="  ", metadata_update={"repaired": True}
+    )
+    assert updated is not None
+    assert updated.finished_at == failed.finished_at
+    assert updated.error == failed.error
+    assert updated.metadata["repaired"] is True
+
+
 def test_correct_terminal_status_refuses_non_terminal_row(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
