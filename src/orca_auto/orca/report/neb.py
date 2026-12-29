@@ -359,10 +359,18 @@ def _path_plot_x(points: Sequence[NebPathPoint], index: int) -> float:
 
 
 def _path_x_ticks(points: Sequence[NebPathPoint]) -> tuple[float, ...]:
-    image_indices = sorted({point.image_index for point in points if point.image_index is not None})
-    if not image_indices:
+    low: int | None = None
+    high: int | None = None
+    for point in points:
+        image = point.image_index
+        if image is None:
+            continue
+        if low is None or image < low:
+            low = image
+        if high is None or image > high:
+            high = image
+    if low is None or high is None:
         return ()
-    low, high = image_indices[0], image_indices[-1]
     step = max(1, (high - low + 9) // 10)
     ticks = list(range(low, high + 1, step))
     if ticks[-1] != high:

@@ -466,3 +466,23 @@ def test_neb_path_plot_x_skips_adjacent_ts_rows(
         for i, image in enumerate(images)
     )
     assert tuple(_path_plot_x(points, i) for i in range(len(points))) == expected
+
+
+@pytest.mark.parametrize(
+    ("images", "expected"),
+    [
+        ((), ()),
+        ((None, None), ()),
+        ((None, 0, 0), (0.0,)),
+        ((7, 4, 7, None, 5), (4.0, 5.0, 6.0, 7.0)),
+        ((25, None, 2), (2.0, 5.0, 8.0, 11.0, 14.0, 17.0, 20.0, 23.0, 25.0)),
+    ],
+)
+def test_neb_ticks_span_numbered_images_and_include_last_image(
+    images: tuple[int | None, ...], expected: tuple[float, ...]
+) -> None:
+    points = tuple(
+        NebPathPoint("TS" if image is None else str(image), i, image, -1.0, 0.0, 0.1, 0.1, "")
+        for i, image in enumerate(images)
+    )
+    assert neb._path_x_ticks(points) == expected
