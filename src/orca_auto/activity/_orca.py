@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from orca_auto.activity.model import (
     ActivityRecord,
@@ -52,6 +53,22 @@ def _row_snapshot(entry: QueueEntry, snapshot_by_dir: dict[str, RunSnapshot]) ->
     return snapshot
 
 
+def _publication_blocker(entry: QueueEntry, status: str) -> dict[str, Any]:
+    """Terminal replay takes precedence over a pending submission's blocker."""
+    kind = terminal_replay_marker_kind(entry)
+    if kind == TerminalReplayMarkerKind.ABSENT:
+        blocked = entry.metadata.get(QUEUE_RECORD_SYNC_BLOCKED_KEY)
+        if status == STATUS_PENDING and not entry.cancel_requested and isinstance(blocked, dict):
+            return blocked
+        return {}
+
+    if kind == TerminalReplayMarkerKind.INVALID_OR_UNSUPPORTED:
+        reason, action = TERMINAL_PUBLICATION_INVALID_REASON, TERMINAL_PUBLICATION_INVALID_ACTION
+    else:
+        reason, action = TERMINAL_PUBLICATION_PENDING_REASON, TERMINAL_PUBLICATION_PENDING_ACTION
+    return {"reason": reason, "scope": TERMINAL_PUBLICATION_SCOPE, "next_action": action}
+
+
 def queue_record(
     entry: QueueEntry,
     snapshot: RunSnapshot | None,
@@ -69,33 +86,20 @@ def queue_record(
     # A running row carries its run ID only in the state of its own generation.
     snapshot_run_id = normalize_text(snapshot.run_id) if snapshot is not None else ""
     status = observed_queue_status(entry, snapshot)
-    blocker = entry_metadata.get(QUEUE_RECORD_SYNC_BLOCKED_KEY)
-    if not isinstance(blocker, dict) or status != STATUS_PENDING or entry.cancel_requested:
-        blocker = {}
-    replay_kind = terminal_replay_marker_kind(entry)
-    if replay_kind != TerminalReplayMarkerKind.ABSENT:
-        invalid = replay_kind == TerminalReplayMarkerKind.INVALID_OR_UNSUPPORTED
-        blocker = {
-            "reason": TERMINAL_PUBLICATION_INVALID_REASON
-            if invalid
-            else TERMINAL_PUBLICATION_PENDING_REASON,
-            "scope": TERMINAL_PUBLICATION_SCOPE,
-            "next_action": TERMINAL_PUBLICATION_INVALID_ACTION
-            if invalid
-            else TERMINAL_PUBLICATION_PENDING_ACTION,
-        }
+    blocker = _publication_blocker(entry, status)
     label = snapshot_name or Path(reaction_dir).name or queue_id or task_id
     # Rows admitted before the detail kind existed carry none; they are listed
     # as stored, without reopening their inputs.
     detail_kind = normalize_text(entry_metadata.get(QUEUE_DETAIL_KIND_KEY))
-    submitted_at = normalize_text(getattr(entry, "enqueued_at", ""))
-    started_at = normalize_text(getattr(entry, "started_at", ""))
-    finished_at = normalize_text(getattr(entry, "finished_at", ""))
+    timestamps = timestamp_metadata(
+        enqueued_at=entry.enqueued_at, started_at=entry.started_at, finished_at=entry.finished_at
+    )
+    submitted_at = timestamps.get("enqueued_at", "")
     updated_at = (
         normalize_text(snapshot_completed_at)
         or normalize_text(snapshot_updated_at)
-        or finished_at
-        or started_at
+        or timestamps.get("finished_at")
+        or timestamps.get("started_at")
         or submitted_at
     )
     return ActivityRecord(
@@ -138,9 +142,7 @@ def queue_record(
             "publication_blocked_scope": normalize_text(blocker.get("scope")),
             "publication_blocked_action": normalize_text(blocker.get("next_action")),
             "publication_owner": TERMINAL_PUBLICATION_OWNER if blocker else "",
-            **timestamp_metadata(
-                enqueued_at=submitted_at, started_at=started_at, finished_at=finished_at
-            ),
+            **timestamps,
         },
     )
 
