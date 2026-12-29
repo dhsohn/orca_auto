@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from .richtext import Field, Message, Span
+from .richtext import Field, Message
 
 _MAX_TEXT_CHARS = 3000
 _MAX_VISIBLE_CHARS = 3000
@@ -75,157 +75,59 @@ def _field_line(field: Field) -> str:
     return f"{field.label}: {value}"
 
 
-@dataclass
-class _VisibleBudget:
-    chars_remaining: int = _MAX_VISIBLE_CHARS
-    leaves_remaining: int = _MAX_TEXT_LEAVES
-    halted: bool = False
-
-    def mark_halt(self) -> None:
-        self.halted = True
+@dataclass(frozen=True)
+class _Leaf:
+    text: str
+    bold: bool = False
+    code: bool = False
 
 
-def _append_leaf(
-    elements: list[dict[str, object]],
-    budget: _VisibleBudget,
-    text: str,
-    *,
-    bold: bool = False,
-    code: bool = False,
-    more_after: bool = False,
-) -> bool:
-    """Append one typed ``text`` leaf when budget allows. Return False when exhausted."""
+def _message_leaves(message: Message) -> Iterator[_Leaf]:
+    """Yield nonempty text elements in display order, including separators."""
+    glyph = _SEVERITY_GLYPHS.get(message.severity, _SEVERITY_GLYPHS["info"])
+    prefix = f"{glyph} "
+    yield _Leaf(prefix)
+    yield _Leaf(_non_empty(message.title, limit=max(1, _HEADER_LIMIT - len(prefix))), bold=True)
+    author = (message.author or "").strip()
+    if author:
+        yield _Leaf(f" · {author}")
 
-    if not text:
-        return True
-    if budget.halted or budget.leaves_remaining <= 0 or budget.chars_remaining <= 0:
-        budget.mark_halt()
-        return False
-
-    limit = budget.chars_remaining
-    at_last_leaf = budget.leaves_remaining == 1
-    mark_len = len(_TRUNCATION_MARK)
-    omitted_here = False
-    piece: str
-
-    if len(text) > limit:
-        piece = _truncate(text, limit)
-        omitted_here = True
-    elif more_after and len(text) == limit:
-        piece = text[: limit - mark_len] + _TRUNCATION_MARK
-        omitted_here = True
-    elif more_after and at_last_leaf:
-        if len(text) + mark_len <= limit:
-            piece = f"{text}{_TRUNCATION_MARK}"
-        else:
-            piece = _truncate(text, limit)
-        omitted_here = True
-    else:
-        piece = text
-
-    elements.append(_text_leaf(piece, bold=bold, code=code))
-    budget.chars_remaining -= len(piece)
-    budget.leaves_remaining -= 1
-    if omitted_here:
-        budget.mark_halt()
-    return True
-
-
-def _has_nonempty_fields(message: Message) -> bool:
-    return any(group.items for group in message.groups)
-
-
-def _emit_span_leaves(
-    elements: list[dict[str, object]],
-    budget: _VisibleBudget,
-    spans: tuple[Span, ...],
-    *,
-    more_after: bool,
-) -> bool:
-    """Emit span leaves; return False when visible budget is exhausted."""
-
-    nonempty = (span for span in spans if span.text)
-    current = next(nonempty, None)
-    if current is None:
-        return _append_leaf(elements, budget, "-", more_after=more_after)
-
-    while current is not None:
-        nxt = next(nonempty, None)
-        span_more = nxt is not None or more_after
-        if not _append_leaf(
-            elements,
-            budget,
-            current.text,
-            code=current.style == "code",
-            more_after=span_more,
-        ):
-            return False
-        current = nxt
-    return True
-
-
-def _emit_field(
-    elements: list[dict[str, object]],
-    budget: _VisibleBudget,
-    field: Field,
-    *,
-    more_after: bool,
-) -> bool:
-    label = f"{field.label}: "
-    if not _append_leaf(elements, budget, label, bold=True, more_after=True):
-        return False
-    return _emit_span_leaves(elements, budget, field.value, more_after=more_after)
-
-
-def _field_rows(message: Message) -> Iterator[tuple[bool, Field | None]]:
-    """Yield ``(is_spacer, field)``; spacers mark blank lines between groups."""
-
-    first = True
+    separator = "\n"
     for group in message.groups:
         if not group.items:
             continue
-        if not first:
-            yield True, None
-        first = False
-        for item in group.items:
-            yield False, item
+        for field in group.items:
+            yield _Leaf(separator)
+            yield _Leaf(f"{field.label}: ", bold=True)
+            has_value = False
+            for span in field.value:
+                if span.text:
+                    has_value = True
+                    yield _Leaf(span.text, code=span.style == "code")
+            if not has_value:
+                yield _Leaf("-")
+            separator = "\n"
+        separator = "\n\n"
 
 
-def _body_leaves(message: Message, budget: _VisibleBudget) -> list[dict[str, object]]:
+def _bounded_elements(message: Message) -> list[dict[str, object]]:
+    """Look ahead one leaf to distinguish an exact fit from omitted content."""
+    leaves = _message_leaves(message)
+    current = next(leaves, None)
+    remaining = _MAX_VISIBLE_CHARS
     elements: list[dict[str, object]] = []
-    row_iter = iter(_field_rows(message))
-    try:
-        current = next(row_iter)
-    except StopIteration:
-        return elements
-
-    first_field_in_body = True
-    while True:
-        try:
-            nxt = next(row_iter)
-            has_following = True
-        except StopIteration:
-            nxt = None
-            has_following = False
-
-        is_spacer, field = current
-        if is_spacer:
-            if not _append_leaf(elements, budget, "\n\n", more_after=has_following):
-                break
-            first_field_in_body = True
-        else:
-            assert field is not None
-            if not first_field_in_body:
-                if not _append_leaf(elements, budget, "\n", more_after=True):
-                    break
-            if not _emit_field(elements, budget, field, more_after=has_following):
-                break
-            first_field_in_body = False
-
-        if nxt is None:
+    while current is not None:
+        following = next(leaves, None)
+        text = current.text
+        at_limit = len(text) == remaining or len(elements) + 1 == _MAX_TEXT_LEAVES
+        omitted = len(text) > remaining or (at_limit and following is not None)
+        if omitted:
+            text = text[: remaining - len(_TRUNCATION_MARK)] + _TRUNCATION_MARK
+        elements.append(_text_leaf(text, bold=current.bold, code=current.code))
+        if omitted:
             break
-        current = nxt
-
+        remaining -= len(text)
+        current = following
     return elements
 
 
@@ -238,44 +140,13 @@ def render_slack_text(message: Message) -> str:
     lines = [headline]
     for group in message.groups:
         lines.extend(_escape(_field_line(item)) for item in group.items)
-    rendered = "\n".join(lines)
-    if len(rendered) > _MAX_TEXT_CHARS:
-        rendered = rendered[: _MAX_TEXT_CHARS - len(_TRUNCATION_MARK)] + _TRUNCATION_MARK
-    return rendered
+    return _truncate("\n".join(lines), _MAX_TEXT_CHARS)
 
 
 def render_slack_blocks(message: Message) -> list[dict[str, Any]]:
     """Return top-level ``rich_text`` Block Kit blocks for ``message``."""
 
-    budget = _VisibleBudget()
-    title_elements: list[dict[str, object]] = []
-
-    glyph = _SEVERITY_GLYPHS.get(message.severity, _SEVERITY_GLYPHS["info"])
-    prefix = f"{glyph} "
-    title_limit = max(1, _HEADER_LIMIT - len(prefix))
-    title_text = _non_empty(message.title, limit=title_limit)
-    has_body = _has_nonempty_fields(message)
-
-    _append_leaf(title_elements, budget, prefix, more_after=True)
-    _append_leaf(
-        title_elements,
-        budget,
-        title_text,
-        bold=True,
-        more_after=bool(message.author and message.author.strip()) or has_body,
-    )
-    if message.author and message.author.strip():
-        author_suffix = f" · {message.author.strip()}"
-        _append_leaf(title_elements, budget, author_suffix, more_after=has_body)
-
-    body_elements: list[dict[str, object]] = []
-    if has_body and not budget.halted:
-        if _append_leaf(title_elements, budget, "\n", more_after=True):
-            body_elements = _body_leaves(message, budget)
-
-    elements = [*title_elements, *body_elements]
-    block = _rich_text_block(_rich_text_section(*elements))
-    return [block]
+    return [_rich_text_block(_rich_text_section(*_bounded_elements(message)))]
 
 
 __all__ = [
