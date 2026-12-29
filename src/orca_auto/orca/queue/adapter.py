@@ -208,6 +208,16 @@ def _same_orca_generation(
     )
 
 
+def _generation_filter(
+    expected_entry: QueueEntry | None,
+    expected_task_id: str | None = None,
+) -> Callable[[QueueEntry], bool]:
+    """Check the row supplied by the store, including on each cancellation poll."""
+    return lambda current: _same_orca_generation(
+        current, expected_entry=expected_entry, expected_task_id=expected_task_id
+    )
+
+
 def dequeue_entry_if_pending(
     allowed_root: Path,
     queue_id: str,
@@ -218,9 +228,7 @@ def dequeue_entry_if_pending(
     entry = _queue_store.dequeue_entry_if_pending(
         allowed_root,
         queue_id,
-        accept_entry_fn=lambda current: _same_orca_generation(
-            current, expected_entry=expected_entry
-        ),
+        accept_entry_fn=_generation_filter(expected_entry),
     )
     if entry is None:
         return None
@@ -255,9 +263,7 @@ def mark_completed(
                 error="",
                 metadata_update=merged_metadata,
             ),
-            accept_entry_fn=lambda current: _same_orca_generation(
-                current, expected_entry=expected_entry, expected_task_id=expected_task_id
-            ),
+            accept_entry_fn=_generation_filter(expected_entry, expected_task_id),
         )
         is not None
     )
@@ -385,9 +391,7 @@ def requeue_running_entry(
                 error="cancel_requested",
                 allow_terminal_candidate=True,
             ),
-            accept_entry_fn=lambda current: _same_orca_generation(
-                current, expected_entry=expected_entry, expected_task_id=expected_task_id
-            ),
+            accept_entry_fn=_generation_filter(expected_entry, expected_task_id),
         )
         is not None
     )
@@ -408,9 +412,7 @@ def cancel(
             error="cancel_requested",
             allow_terminal_candidate=True,
         ),
-        accept_entry_fn=lambda current: _same_orca_generation(
-            current, expected_entry=expected_entry
-        ),
+        accept_entry_fn=_generation_filter(expected_entry),
     )
     if entry is None:
         logger.debug("Cannot cancel missing or terminal entry: %s", queue_id)
@@ -454,7 +456,7 @@ def cancellation_probe(allowed_root: Path, entry: QueueEntry) -> Callable[[], bo
     return _queue_store.QueueCancellationProbe(
         allowed_root,
         entry.queue_id,
-        accept_entry_fn=lambda current: _same_orca_generation(current, expected_entry=entry),
+        accept_entry_fn=_generation_filter(entry),
     )
 
 
@@ -483,9 +485,7 @@ def get_cancel_requested(
         allowed_root,
         queue_id,
         lock_timeout_seconds=lock_timeout_seconds,
-        accept_entry_fn=lambda current: _same_orca_generation(
-            current, expected_entry=expected_entry, expected_task_id=expected_task_id
-        ),
+        accept_entry_fn=_generation_filter(expected_entry, expected_task_id),
     )
 
 
@@ -551,9 +551,7 @@ def update_terminal(
         status=QueueStatus(target_status),
         error=error,
         metadata_update={"run_id": run_id} if run_id is not None else None,
-        accept_entry_fn=lambda current: _same_orca_generation(
-            current, expected_entry=expected_entry, expected_task_id=expected_task_id
-        ),
+        accept_entry_fn=_generation_filter(expected_entry, expected_task_id),
     )
     if updated is None:
         return False

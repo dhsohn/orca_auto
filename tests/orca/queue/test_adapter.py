@@ -1469,6 +1469,78 @@ def test_orca_adapter_expected_generation_rejects_replaced_queue_id(tmp_path: Pa
     assert current == replacement
 
 
+@pytest.mark.parametrize(
+    ("same_snapshot", "expected_task_id", "accepted"),
+    [
+        (True, "  task  ", True),
+        (True, "other", False),
+        (True, "", False),
+        (False, "task", False),
+    ],
+)
+def test_task_id_and_snapshot_must_both_match_for_reads_and_writes(
+    tmp_path: Path, same_snapshot: bool, expected_task_id: str, accepted: bool
+) -> None:
+    current = _entry("task", str(tmp_path / "job"), "running", cancel_requested=True)
+    _save_entries(tmp_path, [current])
+    snapshot = current if same_snapshot else replace(current, priority=current.priority + 1)
+
+    assert (
+        get_cancel_requested(
+            tmp_path, current.queue_id, expected_entry=snapshot, expected_task_id=expected_task_id
+        )
+        is accepted
+    )
+    assert (
+        requeue_running_entry(
+            tmp_path, current.queue_id, expected_entry=snapshot, expected_task_id=expected_task_id
+        )
+        is accepted
+    )
+
+    [saved] = list_queue(tmp_path)
+    if accepted:
+        assert saved.status == QueueStatus.CANCELLED
+    else:
+        assert saved == current
+
+
+@pytest.mark.parametrize(
+    ("status", "required_start", "accepted"),
+    [
+        ("running", "2026-03-10T01:00:00+00:00", True),
+        ("running", "2026-03-10T00:30:00+00:00", False),
+        ("pending", "", False),
+    ],
+)
+def test_failure_must_match_the_requested_running_attempt(
+    tmp_path: Path, status: str, required_start: str, accepted: bool
+) -> None:
+    current = _entry(
+        "task",
+        str(tmp_path / "job"),
+        status,
+        started_at="2026-03-10T01:00:00+00:00" if status == "running" else "",
+    )
+    _save_entries(tmp_path, [current])
+
+    assert (
+        mark_failed(
+            tmp_path,
+            current.queue_id,
+            expected_entry=current,
+            expected_task_id=current.task_id,
+            require_running_started_at=required_start,
+        )
+        is accepted
+    )
+    [saved] = list_queue(tmp_path)
+    if accepted:
+        assert saved.status == QueueStatus.FAILED
+    else:
+        assert saved == current
+
+
 def test_orca_dequeue_rejects_a_replaced_queue_id(tmp_path: Path) -> None:
     stale = _entry("same-id", str(tmp_path / "old"), QueueStatus.PENDING.value)
     replacement = replace(stale, task_id="replacement-task")
