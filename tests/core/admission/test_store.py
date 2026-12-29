@@ -9,7 +9,7 @@ import pytest
 
 from orca_auto.core.admission import persistence as admission_persistence
 from orca_auto.core.admission import store
-from orca_auto.core.admission.records import slot_to_dict
+from orca_auto.core.admission.records import slot_from_dict, slot_to_dict
 from orca_auto.core.utils import persistence as persistence_utils
 from orca_auto.core.utils import process as process_utils
 
@@ -758,3 +758,19 @@ def test_slot_row_with_a_field_outside_the_schema_fails_closed(
     (tmp_path / store.ADMISSION_FILE_NAME).write_text(json.dumps([raw]), encoding="utf-8")
     with pytest.raises(store.AdmissionStoreCorruptError):
         store.list_slots(tmp_path)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_slot_schema_reports_missing_and_unknown_fields_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool
+) -> None:
+    _patch_deterministic_liveness(monkeypatch)
+    assert store.reserve_slot(tmp_path, 1, source="worker") == "slot_fixed"
+    [raw] = _read_slots_file(tmp_path)
+    if legacy:
+        del raw["engine_launch_gated"]
+    del raw["queue_id"]
+    raw["extra"] = "unexpected"
+    with pytest.raises(ValueError) as error:
+        slot_from_dict(raw)
+    assert "missing=['queue_id'] unknown=['extra']" in str(error.value)

@@ -84,15 +84,17 @@ def _engine_process_fields(
     return state, pid, pgid, start_ticks, boot_id
 
 
+_SLOT_FIELDS = frozenset(AdmissionSlot.__dataclass_fields__)
+# Records written before launch-gate ownership was persisted are direct by
+# default. Treating them as gated could discard a running process during recovery.
+_LEGACY_SLOT_FIELDS = _SLOT_FIELDS - {"engine_launch_gated"}
+
+
 def slot_from_dict(raw: dict[str, object]) -> AdmissionSlot:
-    expected_fields = set(AdmissionSlot.__dataclass_fields__)
-    # Records written before launch-gate ownership was persisted are direct by
-    # default.  Treating them as gated would make same-boot recovery discard a
-    # potentially running process in the Popen-to-record interval.
-    legacy_optional_fields = {"engine_launch_gated"}
-    missing = expected_fields - set(raw) - legacy_optional_fields
-    unknown = set(raw) - expected_fields
-    if missing or unknown:
+    fields = raw.keys()
+    if fields != _SLOT_FIELDS and fields != _LEGACY_SLOT_FIELDS:
+        missing = _LEGACY_SLOT_FIELDS - fields
+        unknown = fields - _SLOT_FIELDS
         raise ValueError(
             "Admission slot fields do not match the canonical schema: "
             f"missing={sorted(missing)} unknown={sorted(unknown)}"
