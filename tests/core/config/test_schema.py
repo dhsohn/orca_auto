@@ -11,6 +11,7 @@ from orca_auto.core.config.schema import (
     discord_config_from_mapping,
     messenger_config_from_mapping,
     positive_int_mapping,
+    slack_config_from_mapping,
 )
 from orca_auto.core.messaging import DisabledChannel, Message, build_channel
 from orca_auto.core.messaging.discord_bot import DiscordBotChannel
@@ -46,6 +47,33 @@ def test_as_nonempty_str_preserves_existing_string_behavior(
     expected: str,
 ) -> None:
     assert as_nonempty_str(value, default) == expected
+
+
+def test_delivery_defaults_and_backoff_remain_provider_specific() -> None:
+    assert discord_config_from_mapping({}).max_attempts == 2
+    assert slack_config_from_mapping({}).max_attempts == 1
+    assert discord_config_from_mapping({"retry_backoff_seconds": 3}).retry_backoff_seconds == 3
+    with pytest.raises(ValueError, match="Unknown messenger.slack config fields"):
+        slack_config_from_mapping({"retry_backoff_seconds": 3})
+
+
+@pytest.mark.parametrize("provider", ["discord", "slack"])
+def test_delivery_errors_identify_the_first_invalid_setting_without_echoing_it(
+    provider: str,
+) -> None:
+    parse = discord_config_from_mapping if provider == "discord" else slack_config_from_mapping
+    raw: dict[str, object] = {
+        "max_attempts": None,
+        "timeout_seconds": None,
+        "default_channel_id": "private-channel",
+        "bot_token": "private token",
+    }
+    for name in ("bot_token", "default_channel_id", "timeout_seconds", "max_attempts"):
+        with pytest.raises(ValueError) as error:
+            parse(raw)
+        assert str(error.value).startswith(f"messenger.{provider}.{name} ")
+        assert "private" not in str(error.value)
+        del raw[name]
 
 
 def test_discord_delivery_settings_default_only_when_omitted_and_bound_finite_values() -> None:
