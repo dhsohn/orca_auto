@@ -171,12 +171,21 @@ def test_stopped_worker_still_requires_idle_admission(tmp_path: Path, reserved: 
 
 
 @pytest.mark.parametrize("failure", ["returncode", "stderr", "exception"])
-def test_unreadable_systemd_evidence_refuses_restart(tmp_path: Path, failure: str) -> None:
+@pytest.mark.parametrize(
+    ("property_name", "error"),
+    [
+        ("Environment", "Cannot inspect Environment"),
+        ("ExecMainStartTimestamp", "Cannot verify unchanged running configuration"),
+    ],
+)
+def test_unreadable_systemd_evidence_refuses_restart(
+    tmp_path: Path, failure: str, property_name: str, error: str
+) -> None:
     evidence = RestartEvidence({WORKER: admission_site(tmp_path)})
 
     def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         result = evidence.run(argv, **kwargs)
-        if "--property=Environment" in argv:
+        if f"--property={property_name}" in argv:
             if failure == "exception":
                 raise OSError("injected bus error")
             if failure == "returncode":
@@ -186,7 +195,7 @@ def test_unreadable_systemd_evidence_refuses_restart(tmp_path: Path, failure: st
         return result
 
     with (
-        pytest.raises(ValueError, match="Cannot inspect Environment"),
+        pytest.raises(ValueError, match=error),
         cli_systemd_restart_guard.guard_service_restart(
             WORKER, run=run, read_process_file=evidence.read_process_file
         ),
