@@ -602,6 +602,7 @@ def test_terminate_process_group_returns_true_after_forced_exit(
 @pytest.mark.parametrize("termination", ["unconfirmed", "raises"])
 def test_retain_process_ownership_retries_termination_then_waits_for_exit(
     termination: str,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     class Process:
         exited = False
@@ -635,6 +636,7 @@ def test_retain_process_ownership_retries_termination_then_waits_for_exit(
     # Two bounded termination attempts, then polling only until the process exits.
     assert terminate_calls == [process, process]
     assert sleeps == [0.25, 0.25, 0.25, 0.25]
+    assert caplog.text.count("Retaining the admission slot") == 1
     assert process.exited is True
 
 

@@ -75,7 +75,7 @@ def test_parse_scan_actual_surface_refuses_rows_that_are_not_energies(tmp_path: 
                 "The Calculated Surface using the 'Actual Energy'",
                 "   1.86000000 -100.00000000",
                 "   0 1 2 3 4.0",
-                "   1.91000000 458.839",
+                "   1.91000000 1E999",
                 "   1.96000000 -99.80000000",
                 "The Calculated Surface using the SCF energy",
                 "   1.86000000 -101.00000000",
@@ -192,7 +192,7 @@ def test_parse_scan_actual_surface_treats_an_asterisk_rule_line_as_prose(
         # that followed — the whole table was lost.
         pytest.param(
             [
-                "   1 1.86000000 458.839",
+                "   1 1.86000000 1E999",
                 "   1.91000000 -100.00000000",
                 "   1.96000000 -99.80000000",
             ],
@@ -204,7 +204,7 @@ def test_parse_scan_actual_surface_treats_an_asterisk_rule_line_as_prose(
         # rather than whichever valid row came first.
         pytest.param(
             [
-                "   1 2 1.86000000 458.839",
+                "   1 2 1.86000000 1E999",
                 "   1 1.90000000 -100.00000000",
                 "   1.94000000 -99.90000000",
                 "   1.98000000 -99.80000000",
@@ -219,7 +219,7 @@ def test_parse_scan_actual_surface_treats_an_asterisk_rule_line_as_prose(
         # continuation scan the wrong starting structure.
         pytest.param(
             [
-                "   1.80000000 458.83900000",
+                "   1.80000000 1E999",
                 "   1 1.86000000 -1540.90000000",
                 "   1.92000000 -1540.80000000",
                 "   1.98000000 -1540.70000000",

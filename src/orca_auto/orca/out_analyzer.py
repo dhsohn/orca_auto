@@ -10,6 +10,7 @@ from typing import Literal, NotRequired, TypedDict
 from .completion_rules import CompletionMode
 from .frequencies import is_ts_refinement_banner, scan_frequency_sections
 from .output_status import (
+    engine_start,
     is_execution_output_line,
     optimization_convergence_line,
     scf_convergence_line,
@@ -41,7 +42,6 @@ BooleanMarkerName = Literal[
 class OutMarkers(TypedDict):
     out_path: str
     neb_refinement_line: NotRequired[int]
-    neb_frequency_line: NotRequired[int]
     terminated_normally: bool
     imaginary_frequency_count: int
     irc_marker_found: bool
@@ -171,9 +171,7 @@ def _scan_line_for_markers(
         markers["memory_error"] = True
     verdict = optimization_convergence_line(line)
     if neb_refinement_is_final is not None:
-        if upper.strip() == "VIBRATIONAL FREQUENCIES":
-            markers["neb_frequency_line"] = line_number
-        elif is_ts_refinement_banner(upper):
+        if is_ts_refinement_banner(upper):
             markers["neb_refinement_line"] = line_number
             if neb_refinement_is_final:
                 verdict = True
@@ -193,6 +191,9 @@ def _marked_lines(lines: Iterable[str], markers: OutMarkers, mode: CompletionMod
     """``lines`` passed through unchanged, each scanned for the diagnostic markers."""
     neb_refinement_is_final = True if mode.neb_candidate else mode.neb_refinement_is_final
     for line_number, line in enumerate(lines, start=1):
+        if engine_start(line):
+            markers.pop("neb_refinement_line", None)
+            markers.update(_default_markers(Path(markers["out_path"])))
         _scan_line_for_markers(
             line, markers, line_number, neb_refinement_is_final=neb_refinement_is_final
         )

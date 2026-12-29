@@ -174,9 +174,9 @@ def orca_route_line(line: str) -> str | None:
 def route_line_from_tokens(tokens: Sequence[OrcaLineToken]) -> str | None:
     """:func:`orca_route_line` of a line from its already-read ``tokens``."""
 
-    if not tokens or not tokens[0].value.startswith("!"):
+    if not tokens or tokens[0].quoted or not tokens[0].value.startswith("!"):
         return None
-    suffix = " ".join(token.value for token in route_tokens_from(tokens))
+    suffix = " ".join(token.value for token in route_tokens_from(tokens) if not token.quoted)
     return f"! {suffix}".rstrip()
 
 
@@ -242,10 +242,15 @@ def ensure_route_keywords(lines: list[str], keywords: list[str]) -> bool:
     current = orca_route_line(lines[idx])
     if current is None:
         raise ValueError("ORCA route index does not identify an active route line")
-    token_set = {token.value.upper() for token in orca_route_tokens(lines[idx])}
+    tokens = orca_route_tokens(lines[idx])
+    token_set = {token.value.upper() for token in tokens if not token.quoted}
     missing = [kw for kw in keywords if kw.upper() not in token_set]
     if not missing:
         return False
+    # Preserve quoted arguments when editing the source. The classification
+    # view deliberately excludes them.
+    if any(token.quoted for token in tokens):
+        current = "! " + " ".join(lines[idx][token.start : token.end] for token in tokens)
     lines[idx] = current + " " + " ".join(missing)
     return True
 

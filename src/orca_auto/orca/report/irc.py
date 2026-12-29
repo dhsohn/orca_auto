@@ -18,7 +18,7 @@ from ..evidence import (
 )
 from ..frequencies import ModeSummary, mode_summaries
 from ..out_analyzer import IRC_PATH_FOUND_NEEDLES, IRC_PATH_SUMMARY_RE
-from ..output_status import is_execution_output_line, iter_output_lines
+from ..output_status import final_engine_text, is_execution_output_line, iter_output_lines
 from ..parser import OrcaResult
 from ..route_rules import RouteFacts
 from .attempts import (
@@ -140,7 +140,11 @@ def parse_irc_output_text(text: str) -> IrcParsedOutput:
     evidence. ``irc_marker_found`` is driver/path-summary presence on an
     execution line, not path convergence and not endpoint certification.
     """
-    lines = [line for line in iter_output_lines(text) if is_execution_output_line(line)]
+    lines = [
+        line
+        for line in iter_output_lines(final_engine_text(text))
+        if is_execution_output_line(line)
+    ]
     execution_text = "".join(lines)
     return IrcParsedOutput(
         settings=_parse_irc_settings(execution_text),

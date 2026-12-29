@@ -182,7 +182,15 @@ def retain_process_ownership_until_exit(
         if managed_process_group_has_exited(process):
             return
 
+    warned = False
     while not managed_process_group_has_exited(process):
+        if not warned:
+            LOGGER.warning(
+                "Still waiting for engine process group %s after termination attempts. "
+                "Retaining the admission slot. Check for live children and unreaped zombies.",
+                getattr(process, "pid", "unknown"),
+            )
+            warned = True
         sleep(interval)
 
 

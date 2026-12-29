@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from ..evidence import final_out_path, parsed_final_output, parsed_output_facts
-from ..frequencies import FrequencyAnalysis, ModeSummary, mode_summaries
+from ..frequencies import FrequencyAnalysis, ModeSummary, is_ts_refinement_banner, mode_summaries
+from ..output_status import final_engine_text, is_execution_output_line, iter_output_lines
 from ..parser import KCAL_PER_HARTREE
 from ..parser.extractors import parse_optimization_cycles
 from .attempts import (
@@ -70,8 +71,9 @@ _PATH_SUMMARY_ROW_RE = path_summary_row_re(r"TS|\d+")
 _POSSIBLE_INTERMEDIATE_RE = re.compile(
     r"Possible intermediate minimum found at image\(s\):\s*([^\n]+)", re.IGNORECASE
 )
-_NEB_CONVERGED_RE = re.compile(r"THE\s+NEB\s+OPTIMIZATION\s+HAS\s+CONVERGED", re.I)
-_TS_CONVERGED_RE = re.compile(r"THE\s+TS\s+OPTIMIZATION\s+HAS\s+CONVERGED", re.I)
+_NEB_CONVERGED_RE = re.compile(
+    r"^[ \t*]*THE[ \t]+NEB[ \t]+OPTIMIZATION[ \t]+HAS[ \t]+CONVERGED[ \t*]*$", re.I | re.M
+)
 
 
 @dataclass(frozen=True)
@@ -119,6 +121,11 @@ class NebReportData:
 
 def parse_neb_output_text(text: str) -> NebParsedOutput:
     """NEB facts of decoded output text; ``parse_neb_output`` memoizes this per file."""
+    text = "".join(
+        line
+        for line in iter_output_lines(final_engine_text(text))
+        if is_execution_output_line(line)
+    )
     return NebParsedOutput(
         settings=_parse_neb_settings(text),
         iterations=_parse_neb_iterations(text),
@@ -127,7 +134,7 @@ def parse_neb_output_text(text: str) -> NebParsedOutput:
             item.strip() for item in _POSSIBLE_INTERMEDIATE_RE.findall(text) if item.strip()
         ),
         neb_converged=bool(_NEB_CONVERGED_RE.search(text)),
-        ts_converged=bool(_TS_CONVERGED_RE.search(text)),
+        ts_converged=any(is_ts_refinement_banner(line.upper()) for line in iter_output_lines(text)),
         ts_steps=_parse_ts_refinement_steps(text),
     )
 
@@ -183,8 +190,16 @@ def collect_neb_report_data(state: Mapping[str, Any], header: ReportHeader) -> N
     if progress is not None:
         formula, method, basis_set = progress.formula, progress.method, progress.basis_set
         opt_converged = bool(progress.is_converged)
-        if final_energy is None and ts_steps:
-            final_energy = ts_steps[-1][1]
+        # A diagnostic cycle may include an unconverged SCF. Only a clean
+        # final energy from the same refinement can be a published TS energy.
+        if final_energy is None and ts_steps and (parsed.ts_converged or opt_converged):
+            final_path = final_out_path(state)
+            if final_path is not None:
+                try:
+                    if parse_neb_output(final_path).ts_steps:
+                        final_energy = parsed_final_output(final_path)[0].energy_hartree
+                except OSError:
+                    pass
 
     analysis, frequency_attempt_index = _neb_frequencies(state, attempts)
 
@@ -233,9 +248,10 @@ def _neb_attempt_detail(parsed: NebParsedOutput | None) -> str:
 
 
 def _parse_ts_refinement_steps(text: str) -> tuple[tuple[int, float], ...]:
-    neb_markers = list(_NEB_CONVERGED_RE.finditer(text))
-    if neb_markers:
-        text = text[neb_markers[-1].end() :]
+    start = 0
+    for marker in _NEB_CONVERGED_RE.finditer(text):
+        start = marker.end()
+    text = text[start:]
 
     return tuple(
         (cycle_num, energy)
