@@ -349,6 +349,10 @@ def test_combined_optts_freq_irc_route_renders_composite_sections(tmp_path: Path
     assert "Vibrational summary" in text
     assert "IRC path profile" in text
     assert "TS opt cycles" in text
+    assert text.index("TS optimization convergence") < text.index("Calculation summary")
+    assert text.count("<h2>Attempt chain</h2>") == 1
+    assert text.count("<h2>Vibrational summary</h2>") == 1
+    assert text.count(">IRC path found</span>") == 1
     assert text.count('<div class="metric-label">Final energy</div>') == 1
     assert text.count('<div class="metric-label">Imaginary frequencies</div>') == 1
 
