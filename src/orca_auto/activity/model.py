@@ -129,12 +129,17 @@ def listing_from_records(
         if not wanted or normalize_status(record.status) in wanted:
             matches.append(record)
 
-    if limit > 0:
-        page = nlargest(limit, matches, key=sort_key)
+    # A heap helps for small pages. When the page covers much of the queue,
+    # sorting in place avoids building and sorting a second large collection.
+    if 0 < limit <= len(matches) // 10:
+        matches = nlargest(limit, matches, key=sort_key)
     else:
         matches.sort(key=sort_key, reverse=True)
-        page = matches
-    return ActivityListing(records=tuple(page), blockers=tuple(blockers), active_count=active_count)
+        if limit > 0:
+            del matches[limit:]
+    return ActivityListing(
+        records=tuple(matches), blockers=tuple(blockers), active_count=active_count
+    )
 
 
 def unique_texts(values: list[str]) -> tuple[str, ...]:

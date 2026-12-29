@@ -918,10 +918,11 @@ def test_list_orders_mixed_timezones_and_pages_several_statuses(
 
 
 @pytest.mark.parametrize("limit", [1, 2, 3, 4, 0, -1])
-def test_listing_limits_preserve_the_order_of_equal_sort_keys(limit: int) -> None:
+@pytest.mark.parametrize("size", [3, 30])
+def test_listing_limits_preserve_the_order_of_equal_sort_keys(limit: int, size: int) -> None:
     rows = [
         activity.ActivityRecord("q", "job", "orca", "failed", label, "orca", "", "", "q")
-        for label in ("first", "second", "third")
+        for label in map(str, range(size))
     ]
 
     listing = _activity_model.listing_from_records(iter(rows), limit=limit, statuses=[" FAILED "])
