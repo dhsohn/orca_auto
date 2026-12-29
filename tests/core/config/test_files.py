@@ -33,7 +33,11 @@ def test_messenger_mapping_reads_messenger_section() -> None:
             "discord": {"default_channel_id": "123"},
         },
     }
-    assert messenger_mapping_from_root(canonical) == canonical["messenger"]
+    section = messenger_mapping_from_root(canonical)
+    assert section == canonical["messenger"]
+    assert section is not canonical["messenger"]
+    assert messenger_mapping_from_root({}) == {}
+    assert messenger_mapping_from_root(None) == {}
 
 
 @pytest.mark.parametrize("invalid", [None, "telegram", []])
@@ -400,6 +404,30 @@ def test_yaml_mapping_rejects_duplicate_keys_at_every_depth(
 
     with pytest.raises(ValueError, match="duplicate mapping key"):
         load_yaml_mapping(config_path)
+
+
+def test_yaml_mapping_preserves_nested_null_and_shared_alias(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("a: &section {value: null}\nb: *section\n", encoding="utf-8")
+    _, raw = load_yaml_mapping(path)
+    assert raw["a"] == {"value": None}
+    assert raw["a"] is raw["b"]
+
+
+def test_yaml_mapping_rejects_multiple_documents_without_echoing_values(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("null\n---\nprivate: secret-value\n", encoding="utf-8")
+    with pytest.raises(ValueError) as error:
+        load_yaml_mapping(path, invalid_message="Invalid shape at {path}")
+    assert str(error.value) == f"Invalid YAML syntax: {path}"
+
+
+def test_explicit_null_uses_the_callers_mapping_error(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("# comment\n--- null\n", encoding="utf-8")
+    with pytest.raises(ValueError) as error:
+        load_yaml_mapping(path, invalid_message="Invalid shape at {path}")
+    assert str(error.value) == f"Invalid shape at {path}"
 
 
 def test_yaml_mapping_rejects_unhashable_mapping_keys(tmp_path: Path) -> None:
