@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -146,3 +147,55 @@ def test_dead_row_recovery_honors_a_live_slot_of_a_spaced_directory(
         )
         == 0
     )
+
+
+@pytest.mark.parametrize("history_first", [True, False])
+@pytest.mark.parametrize(
+    ("prior_run_id", "foreign", "expected"),
+    [
+        ("current", False, QueueStatus.PENDING),
+        ("", False, QueueStatus.PENDING),
+        ("earlier", False, QueueStatus.COMPLETED),
+        ("current", True, QueueStatus.COMPLETED),
+    ],
+)
+def test_forced_recovery_uses_only_own_terminal_history_in_either_order(
+    queue_root: Path, history_first: bool, prior_run_id: str, foreign: bool, expected: QueueStatus
+) -> None:
+    job = queue_root / "job"
+    write_run_state(job, job_id="shared", run_id="current", status="completed")
+    current = make_queue_entry(
+        queue_id="current",
+        task_id="shared",
+        reaction_dir=job,
+        force=True,
+        status=QueueStatus.RUNNING,
+    )
+    history = make_queue_entry(
+        queue_id="history",
+        task_id="shared",
+        reaction_dir=job,
+        status=QueueStatus.FAILED,
+        metadata={"run_id": prior_run_id},
+    )
+    if foreign:
+        history = replace(history, app_name="other")
+    protected = make_queue_entry(
+        queue_id="protected",
+        task_id="shared",
+        reaction_dir=job,
+        status=QueueStatus.RUNNING,
+    )
+    rows = [history, current] if history_first else [current, history]
+    queue_store.save_entries(queue_root, [*rows, protected])
+
+    assert (
+        reconcile_orphaned_running_entries(
+            queue_root, ignore_worker_pid=True, protected_queue_ids={"protected"}
+        )
+        == 1
+    )
+    saved = {row.queue_id: row for row in queue_store.list_queue(queue_root)}
+    assert saved["current"].status == expected
+    assert saved["protected"] == protected
+    assert saved["history"] == history
