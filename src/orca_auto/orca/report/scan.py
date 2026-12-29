@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from ..frequencies import ModeSummary, mode_summaries
+from ..frequencies import ModeSummary
 from ..parser import KCAL_PER_HARTREE
 from ..relaxed_scan import (
     ScanCoordinateSpec,
@@ -27,7 +27,7 @@ from .attempts import (
     parse_attempt_output,
     with_details,
 )
-from .modes import attempt_frequency_card, vibrational_summary_section
+from .modes import attempt_frequency_card, summarize_vibrations, vibrational_summary_section
 from .render import (
     ChartSeries,
     ReportComponent,
@@ -95,6 +95,7 @@ def collect_scan_report_data(
     if scan_spec is not None and scan_spec.kind == "B" and len(scan_spec.atoms) == 2:
         alignment_pair = (scan_spec.atoms[0], scan_spec.atoms[1])
 
+    imaginary_count, summaries = summarize_vibrations(analysis, alignment_pair)
     return ScanReportData(
         header=header,
         scan_spec=scan_spec,
@@ -102,8 +103,8 @@ def collect_scan_report_data(
         segments=segments,
         forward_barrier_kcal=forward_barrier,
         forward_drop_kcal=forward_drop,
-        imaginary_count=analysis.imaginary_count() if analysis is not None else None,
-        mode_summaries=mode_summaries(analysis, alignment_pair) if analysis is not None else (),
+        imaginary_count=imaginary_count,
+        mode_summaries=summaries,
         frequency_attempt_index=frequency_attempt_index,
     )
 

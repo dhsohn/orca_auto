@@ -1,11 +1,20 @@
-"""HTML presentation of vibrational summaries."""
+"""Vibrational summaries and their HTML presentation."""
 
 from __future__ import annotations
 
 import html
 
-from ..frequencies import ModeSummary
+from ..frequencies import FrequencyAnalysis, ModeSummary, mode_summaries
 from .render import metric_card
+
+
+def summarize_vibrations(
+    analysis: FrequencyAnalysis | None, alignment_pair: tuple[int, int] | None = None
+) -> tuple[int | None, tuple[ModeSummary, ...]]:
+    """Count imaginary frequencies even when displacement vectors are unavailable."""
+    if analysis is None:
+        return None, ()
+    return analysis.imaginary_count(), mode_summaries(analysis, alignment_pair)
 
 
 def attempt_frequency_card(imaginary_count: int, attempt_index: int | None) -> str:

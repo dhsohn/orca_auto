@@ -9,7 +9,7 @@ from typing import Any
 
 from ..completion_rules import is_constrained_ts_search
 from ..evidence import CONSTRAINED_TS_SEARCH_NOTE, final_out_path
-from ..frequencies import ModeSummary, mode_summaries
+from ..frequencies import ModeSummary
 from ..route_rules import RouteFacts
 from .attempts import (
     AttemptReportRow,
@@ -22,7 +22,7 @@ from .attempts import (
     latest_optimization_progress,
     optional_final_output,
 )
-from .modes import vibrational_summary_section
+from .modes import summarize_vibrations, vibrational_summary_section
 from .render import (
     ReportComponent,
     ReportHeader,
@@ -97,6 +97,7 @@ def collect_opt_report_data(
         frequency_attempt_index = frequency.attempt_index
         frequency_from_earlier_attempt = not frequency.from_final_output
 
+    imaginary_count, summaries = summarize_vibrations(analysis)
     return OptReportData(
         header=header,
         kind=kind,
@@ -107,8 +108,8 @@ def collect_opt_report_data(
         steps=steps,
         opt_converged=opt_converged,
         final_energy=final_energy,
-        imaginary_count=analysis.imaginary_count() if analysis is not None else None,
-        mode_summaries=mode_summaries(analysis, None) if analysis is not None else (),
+        imaginary_count=imaginary_count,
+        mode_summaries=summaries,
         frequency_attempt_index=frequency_attempt_index,
         frequency_from_earlier_attempt=frequency_from_earlier_attempt,
         constrained_ts_search=is_constrained_ts_search(route),

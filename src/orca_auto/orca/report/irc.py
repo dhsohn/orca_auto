@@ -15,7 +15,7 @@ from ..evidence import (
     final_out_path,
     parsed_output_facts,
 )
-from ..frequencies import ModeSummary, mode_summaries
+from ..frequencies import ModeSummary
 from ..out_analyzer import IRC_PATH_FOUND_NEEDLES, IRC_PATH_SUMMARY_RE
 from ..output_status import final_engine_text, is_execution_output_line, iter_output_lines
 from ..parser import OrcaResult
@@ -33,7 +33,7 @@ from .attempts import (
     parse_optional_output,
     with_details,
 )
-from .modes import vibrational_summary_section
+from .modes import summarize_vibrations, vibrational_summary_section
 from .path import (
     IrcPathPoint,
     PathPoint,
@@ -191,6 +191,7 @@ def collect_irc_report_data(
     frequency = latest_frequency_evidence(attempts, out_path)
     analysis = frequency.analysis if frequency is not None else None
 
+    imaginary_count, summaries = summarize_vibrations(analysis)
     return IrcReportData(
         header=header,
         ts_route=route.is_ts,
@@ -206,8 +207,8 @@ def collect_irc_report_data(
         optimization_steps=optimization_steps,
         optimization_converged=optimization_converged,
         result=result,
-        imaginary_count=analysis.imaginary_count() if analysis is not None else None,
-        mode_summaries=mode_summaries(analysis, None) if analysis is not None else (),
+        imaginary_count=imaginary_count,
+        mode_summaries=summaries,
         constrained_ts_search=is_constrained_ts_search(route),
         frequency_source_note=frequency.source_note() if frequency is not None else "",
     )

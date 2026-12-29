@@ -342,3 +342,31 @@ def test_scan_frequency_card_tracks_source_and_defers_to_irc(
         assert (
             f'{label}<div class="metric-value">{count}</div>{note}</div>' in component.metrics_html
         )
+
+
+@pytest.mark.parametrize(
+    ("blocks", "count", "frequencies"),
+    [
+        ("", None, ()),
+        (SCAN_FREQ_BLOCK, 1, ()),
+        (
+            SCAN_FREQ_BLOCK.replace("-155.30 cm**-1 ***imaginary mode***", "55.30 cm**-1")
+            + SCAN_MODES_BLOCK,
+            0,
+            (55.30,),
+        ),
+    ],
+    ids=["no-analysis", "no-vectors", "lowest-real-mode"],
+)
+def test_scan_counts_imaginary_frequencies_independently_of_mode_summaries(
+    tmp_path: Path, blocks: str, count: int | None, frequencies: tuple[float, ...]
+) -> None:
+    write_scan_inp(tmp_path / "rxn.inp")
+    out_path = tmp_path / "rxn.out"
+    out_path.write_text(COORDS_BLOCK + SCAN_SURFACE_BLOCK + blocks, encoding="utf-8")
+
+    parts = collect_html_report_parts(tmp_path, _state(tmp_path, out_path))
+
+    assert parts is not None and parts.scan is not None
+    assert parts.scan.imaginary_count == count
+    assert tuple(mode.frequency_cm for mode in parts.scan.mode_summaries) == frequencies

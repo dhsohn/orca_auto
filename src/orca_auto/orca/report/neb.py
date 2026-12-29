@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ..evidence import final_out_path, parsed_final_output, parsed_output_facts
-from ..frequencies import FrequencyAnalysis, ModeSummary, is_ts_refinement_banner, mode_summaries
+from ..frequencies import FrequencyAnalysis, ModeSummary, is_ts_refinement_banner
 from ..output_status import final_engine_text, is_execution_output_line, iter_output_lines
 from ..parser import KCAL_PER_HARTREE
 from ..parser.extractors import parse_optimization_cycles
@@ -27,7 +27,7 @@ from .attempts import (
     parse_attempt_output,
     with_details,
 )
-from .modes import attempt_frequency_card, vibrational_summary_section
+from .modes import attempt_frequency_card, summarize_vibrations, vibrational_summary_section
 from .path import (
     NebPathPoint,
     PathPoint,
@@ -210,6 +210,7 @@ def collect_neb_report_data(state: Mapping[str, Any], header: ReportHeader) -> N
 
     analysis, frequency_attempt_index = _neb_frequencies(state, attempts)
 
+    imaginary_count, summaries = summarize_vibrations(analysis)
     return NebReportData(
         header=header,
         formula=formula,
@@ -224,8 +225,8 @@ def collect_neb_report_data(state: Mapping[str, Any], header: ReportHeader) -> N
         ts_converged=parsed.ts_converged or opt_converged,
         ts_steps=ts_steps,
         final_energy=final_energy,
-        imaginary_count=analysis.imaginary_count() if analysis is not None else None,
-        mode_summaries=mode_summaries(analysis, None) if analysis is not None else (),
+        imaginary_count=imaginary_count,
+        mode_summaries=summaries,
         frequency_attempt_index=frequency_attempt_index,
     )
 

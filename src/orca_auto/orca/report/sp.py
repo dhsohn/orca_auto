@@ -20,7 +20,7 @@ from ..evidence import (
     collect_structure_evidence,
     final_out_path,
 )
-from ..frequencies import ModeSummary, mode_summaries
+from ..frequencies import ModeSummary
 from ..parser import OrcaResult
 from ..route_rules import RouteFacts
 from ._thermochemistry import thermochemistry_rows
@@ -33,7 +33,7 @@ from .attempts import (
     final_or_latest_frequency_evidence,
     optional_final_output,
 )
-from .modes import vibrational_summary_section
+from .modes import summarize_vibrations, vibrational_summary_section
 from .render import (
     ReportComponent,
     ReportHeader,
@@ -86,12 +86,13 @@ def collect_sp_report_data(
         block = None
     si_block_text = render_si_block_md(block) if block is not None else None
 
+    imaginary_count, summaries = summarize_vibrations(analysis)
     return SpReportData(
         header=header,
         attempts=rows,
         result=result,
-        imaginary_count=analysis.imaginary_count() if analysis is not None else None,
-        mode_summaries=mode_summaries(analysis, None) if analysis is not None else (),
+        imaginary_count=imaginary_count,
+        mode_summaries=summaries,
         si_block_text=si_block_text,
         is_engrad=is_engrad,
         frequency_source_note=frequency.source_note() if frequency is not None else "",
