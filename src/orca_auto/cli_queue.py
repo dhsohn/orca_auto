@@ -84,45 +84,35 @@ def _queue_header_band_lines(
     """Build the TTY summary band: a title line plus a status-count line."""
 
     counts = Counter(_s.summary_bucket(item.get("status")) for item in display_rows)
-    segments: list[tuple[str, str | None]] = []
+    lines = [_queue_title(active_simulations, max_width)]
+    indent = "  "
+    separator = " · "
+    styled_separator = terminal.paint(separator, terminal.DIM)
+    separator_width = terminal_table.display_width(separator)
+    indent_width = terminal_table.display_width(indent)
+    row: list[str] = []
+    width = indent_width
     for key, label, representative in _s.SUMMARY_BUCKETS:
         count = counts.get(key, 0)
         if count <= 0:
             continue
         text = f"{terminal.status_icon(representative)} {count} {label}"
-        segments.append((text, terminal.status_color(representative)))
-
-    lines = [_queue_title(active_simulations, max_width)]
-    if segments:
-        rows: list[list[tuple[str, str | None]]] = []
-        current: list[tuple[str, str | None]] = []
-        for segment in segments:
-            candidate = [*current, segment]
-            candidate_plain = "  " + " · ".join(text for text, _color in candidate)
-            if (
-                current
-                and max_width is not None
-                and terminal_table.display_width(candidate_plain) > max_width
-            ):
-                rows.append(current)
-                current = [segment]
-            else:
-                current = candidate
-        if current:
-            rows.append(current)
-
-        separator = terminal.paint(" · ", terminal.DIM)
-        for row in rows:
-            plain = "  " + " · ".join(text for text, _color in row)
-            if max_width is not None and terminal_table.display_width(plain) > max_width:
-                # Only possible when one segment is wider than the terminal.
-                # Keep a visible, bounded prefix instead of dropping the bucket.
-                text, color = row[0]
-                bounded = terminal_table.truncate(f"  {text}", max_width=max_width)
-                lines.append(terminal.paint(bounded, color) if color else bounded)
-                continue
-            styled = [terminal.paint(text, color) if color else text for text, color in row]
-            lines.append("  " + separator.join(styled))
+        color = terminal.status_color(representative)
+        # Measure plain text only. ANSI formatting takes no terminal columns.
+        segment_width = terminal_table.display_width(text)
+        if row and max_width is not None and width + separator_width + segment_width > max_width:
+            lines.append(indent + styled_separator.join(row))
+            row = []
+            width = indent_width
+        if max_width is not None and indent_width + segment_width > max_width:
+            # A single bucket can exceed the entire line on a narrow terminal.
+            bounded = terminal_table.truncate(indent + text, max_width=max_width)
+            lines.append(terminal.paint(bounded, color) if color else bounded)
+            continue
+        width += segment_width + (separator_width if row else 0)
+        row.append(terminal.paint(text, color) if color else text)
+    if row:
+        lines.append(indent + styled_separator.join(row))
     return lines
 
 
