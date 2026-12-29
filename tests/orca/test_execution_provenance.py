@@ -241,3 +241,31 @@ def test_terminal_replay_preserves_published_provenance(
     assert machine_path.read_bytes() == before
     assert load_report_json(generation, require_consumable_success=True) is not None
     assert (generation / "execution_provenance.json").exists() is not legacy
+
+
+def test_interrupted_observation_keeps_provenance_for_retry(
+    submitted_snapshot: dict[str, Any],
+) -> None:
+    generation = Path(submitted_snapshot["execution_dir"])
+    job = generation.parent
+    state = dict(new_state(job, Path(submitted_snapshot["selected_inp"])))
+    provenance = orca_execution_provenance(submitted_snapshot)
+    state.update(status="failed", execution_provenance=provenance)
+    payload = normalized_payload_from_state(job, state)
+    evidence = generation / "execution_provenance.json"
+    observation = generation / "machine.json"
+
+    def interrupt() -> None:
+        assert json.loads(evidence.read_text(encoding="utf-8")) == provenance
+        assert not observation.exists()
+        raise RuntimeError("publication interrupted")
+
+    with pytest.raises(RuntimeError, match="publication interrupted"):
+        write_report_json(job, payload, before_write=interrupt)
+
+    assert not observation.exists()
+    original = evidence.read_bytes()
+    assert write_report_json(job, payload) == observation
+    assert evidence.read_bytes() == original
+    document = json.loads(observation.read_text(encoding="utf-8"))
+    assert document["artifacts"]["execution-provenance"]["status"] == "available"

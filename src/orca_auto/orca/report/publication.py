@@ -202,6 +202,32 @@ def _published_observation(generation_dir: Path) -> tuple[str, dict[str, Any]] |
     return existing_text, existing
 
 
+def _prepare_execution_provenance(
+    generation_target: GenerationTarget,
+    payload: Mapping[str, Any],
+    *,
+    terminal_published: bool,
+) -> None:
+    """Write provenance before its receipt is built, or verify the pinned bytes."""
+    provenance = _dict(_dict(payload.get("engine_payload")).get("execution_provenance"))
+    if not provenance.get("source_inputs"):
+        return
+    generation_dir, _ = generation_target
+    path = generation_dir / EXECUTION_PROVENANCE_FILE
+    expected = machine_json_bytes(provenance)
+    if not terminal_published:
+        write_generation_bytes(generation_target, path, expected)
+        return
+    existing = read_confined_text(
+        generation_dir,
+        path,
+        label="ORCA execution provenance",
+        max_bytes=MAX_RUN_ARTIFACT_JSON_BYTES,
+    )
+    if existing.encode("utf-8") != expected:
+        raise RuntimeError(f"terminal execution provenance is immutable: {path}")
+
+
 def write_report_json(
     reaction_dir: Path,
     report_payload: dict[str, Any],
@@ -214,40 +240,27 @@ def write_report_json(
 
     ``reports`` are this publication's optional report results. A terminal
     observation is written once; writing different bytes over it raises.
-    ``before_write`` runs after the observation is built and before it is
-    written; when it raises, nothing is written.
+    ``before_write`` runs after provenance is prepared and the observation
+    is built. If it raises, provenance remains and machine.json is unchanged.
     """
-    payload = report_payload
     if generation_target is None:
         generation_target = _state_reading.verified_generation_artifact_target(
-            reaction_dir, payload
+            reaction_dir, report_payload
         )
     if generation_target is None:
         logger.warning(
             "report JSON not published: no verified execution generation for %s", reaction_dir
         )
         return None
-    existing_terminal = _published_terminal_observation(generation_target[0])
-    provenance = _dict(_dict(payload.get("engine_payload")).get("execution_provenance"))
-    if provenance.get("source_inputs"):
-        provenance_path = generation_target[0] / EXECUTION_PROVENANCE_FILE
-        provenance_bytes = machine_json_bytes(provenance)
-        if existing_terminal is None:
-            write_generation_bytes(generation_target, provenance_path, provenance_bytes)
-        elif (
-            read_confined_text(
-                generation_target[0],
-                provenance_path,
-                label="ORCA execution provenance",
-                max_bytes=MAX_RUN_ARTIFACT_JSON_BYTES,
-            ).encode("utf-8")
-            != provenance_bytes
-        ):
-            raise RuntimeError(f"terminal execution provenance is immutable: {provenance_path}")
-    observation = build_machine_observation(generation_target[0], payload, reports=reports)
+    generation_dir, _ = generation_target
+    existing_terminal = _published_terminal_observation(generation_dir)
+    _prepare_execution_provenance(
+        generation_target, report_payload, terminal_published=existing_terminal is not None
+    )
+    observation = build_machine_observation(generation_dir, report_payload, reports=reports)
     if before_write is not None:
         before_write()
-    path = report_json_path(generation_target[0])
+    path = report_json_path(generation_dir)
     observation_bytes = machine_json_bytes(observation)
     if existing_terminal is not None:
         existing_text, _ = existing_terminal
