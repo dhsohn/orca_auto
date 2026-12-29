@@ -672,6 +672,11 @@ def test_target_rows_select_active_then_newest_terminal(tmp_path: Path) -> None:
         assert directory == ""
         return sorted(record.activity_id for _entry, record in rows)
 
+    (tmp_path / "a/water").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "a/water", target_is_directory=True)
+    linked = record("q-linked", "running", "2026-08-01T00:00:00+00:00", directory="link")
+    assert named([old, linked, newer]) == ["q-linked"]
+    assert named([linked, pending]) == ["q-linked", "q-pending"]
     assert named([old, pending, newer]) == ["q-pending"]
     assert named([newer, old]) == ["q-newer"]
     assert named([old]) == ["q-old"]

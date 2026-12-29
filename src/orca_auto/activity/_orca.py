@@ -6,6 +6,7 @@ from pathlib import Path
 
 from orca_auto.activity.model import (
     ActivityRecord,
+    directory_key,
     path_aliases,
     timestamp_metadata,
     unique_texts,
@@ -33,17 +34,10 @@ from orca_auto.orca.run_snapshot import RunSnapshot, collect_run_snapshots
 from orca_auto.orca.run_status import observed_queue_status
 
 
-def _resolved_dir(path_text: str) -> str:
-    try:
-        return str(Path(path_text).expanduser().resolve())
-    except (OSError, RuntimeError):
-        return path_text
-
-
 def _row_snapshot(entry: QueueEntry, snapshot_by_dir: dict[str, RunSnapshot]) -> RunSnapshot | None:
     """The row's own root state, when it belongs to this row's run or generation."""
     reaction_dir = queue_entries.queue_entry_reaction_dir(entry)
-    snapshot = snapshot_by_dir.get(_resolved_dir(reaction_dir)) if reaction_dir else None
+    snapshot = snapshot_by_dir.get(directory_key(reaction_dir)) if reaction_dir else None
     if snapshot is None:
         return None
     run_id = normalize_text(queue_entries.queue_entry_run_id(entry))
@@ -164,7 +158,7 @@ def catalog(allowed_root: Path) -> list[tuple[QueueEntry, ActivityRecord]]:
         if (reaction_dir := queue_entries.queue_entry_reaction_dir(entry))
     ]
     snapshot_by_dir = {
-        _resolved_dir(str(snapshot.reaction_dir)): snapshot
+        directory_key(str(snapshot.reaction_dir)): snapshot
         for snapshot in collect_run_snapshots(allowed_root, known_dirs=known_dirs)
     }
     return [

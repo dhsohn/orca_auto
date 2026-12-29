@@ -142,6 +142,22 @@ def unique_texts(values: list[str]) -> tuple[str, ...]:
     return tuple(ordered)
 
 
+def resolve_activity_path(path_text: str) -> Path | None:
+    """A stale path or symlink loop must not prevent reading the rest of the queue."""
+    try:
+        return Path(path_text).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return None
+
+
+def directory_key(path_text: str) -> str:
+    """Use the recorded spelling when a directory cannot be resolved."""
+    if not path_text:
+        return ""
+    path = resolve_activity_path(path_text)
+    return str(path) if path is not None else path_text
+
+
 def path_aliases(path_text: str, *, root: Path | None = None) -> tuple[str, ...]:
     """Absolute, relative, and basename aliases of one directory.
 
@@ -152,9 +168,8 @@ def path_aliases(path_text: str, *, root: Path | None = None) -> tuple[str, ...]
 
     if not path_text:
         return ()
-    try:
-        path = Path(path_text).expanduser().resolve()
-    except (OSError, RuntimeError):
+    path = resolve_activity_path(path_text)
+    if path is None:
         return (path_text,)
 
     aliases = [str(path), path.name]
